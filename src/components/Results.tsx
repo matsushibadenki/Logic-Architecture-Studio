@@ -14,6 +14,7 @@ import { translation } from "../i18n";
 import type { Snapshot } from "../types";
 import { Hint, IconButton } from "./ui";
 import { Simulation } from "./Simulation";
+import { Netlist } from "./Netlist";
 import { PatchDiff, type PatchPreview } from "./PatchDiff";
 
 type FormalResult = {
@@ -160,7 +161,11 @@ export function Results({
   );
   const [formal, setFormal] = useState<FormalResult | null>(null);
   const [rtl, setRtl] = useState<RtlResult | null>(null);
-  const [log, setLog] = useState("");
+  const [synthesis, setSynthesis] = useState<{
+    id: string;
+    log: string;
+    success: boolean;
+  } | null>(null);
   const r = snapshot.report;
   const job = useEdaJob();
   useEffect(() => {
@@ -353,10 +358,11 @@ export function Results({
                   className="text-button"
                   disabled={!tool.installed || busy || job.busy}
                   onClick={async () => {
-                    const r = await job.run<{ log: string }>("synthesis.run", {
-                      expected_revision: snapshot.revision,
-                    });
-                    if (r) setLog(r.log);
+                    await job.run<{ log: string; success: boolean }>(
+                      "synthesis.run",
+                      { expected_revision: snapshot.revision },
+                      (result, id) => setSynthesis({ id, ...result }),
+                    );
                   }}
                 >
                   {t("synthesize")}
@@ -439,7 +445,10 @@ export function Results({
               </details>
             </div>
           )}
-          {log ? <pre>{log}</pre> : null}
+          {synthesis?.success && (
+            <Netlist key={synthesis.id} jobId={synthesis.id} t={t} />
+          )}
+          {synthesis?.log && <pre>{synthesis.log}</pre>}
         </div>
       ) : null}
       {tab === "simulation" ? (

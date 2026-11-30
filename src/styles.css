@@ -2940,3 +2940,354 @@ html.toolbar-document,
 .model-preview {
   margin-top: 16px;
 }
+
+.eda-preference-status {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px 20px;
+  margin: 18px 0;
+}
+.eda-preference-status dt {
+  font-weight: 600;
+}
+.eda-preference-status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.eda-setup button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+}
+.eda-setup progress {
+  display: block;
+  width: min(100%, 280px);
+  margin: 8px 0;
+}
+.eda-setup details {
+  margin-top: 12px;
+}
+.eda-setup pre {
+  max-height: 230px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--color-rule);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool-list > .netlist-result {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.tool-list .netlist-result code {
+  width: auto;
+}
+.netlist-actions > code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.netlist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.netlist-result pre {
+  overflow: auto;
+  max-height: 280px;
+  white-space: pre;
+}
+
+.netlist-browser {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  min-width: 0;
+}
+.netlist-browser button[aria-pressed="true"] {
+  border-color: var(--color-accent);
+}
+.netlist-table-scroll {
+  overflow: auto;
+  max-height: 280px;
+}
+.netlist-table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.netlist-table-scroll th,
+.netlist-table-scroll td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--color-rule);
+}
+.netlist-table-scroll code {
+  overflow-wrap: anywhere;
+}
+
+.netlist-diagram-scroll {
+  overflow: auto;
+  max-height: 340px;
+  border: 1px solid var(--color-rule);
+  border-radius: 6px;
+}
+.netlist-diagram {
+  --branch-gap: 28px;
+  --wire: var(--color-accent);
+  display: grid;
+  grid-template-columns: minmax(145px, 1fr) minmax(100px, 140px) minmax(145px, 1fr);
+  align-items: center;
+  min-width: 420px;
+  padding: 12px;
+}
+.netlist-diagram-center {
+  z-index: 1;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+  color: var(--color-ink);
+  background: var(--color-panel-deep);
+  border: 1px solid var(--wire);
+  border-radius: 6px;
+  text-align: center;
+}
+.netlist-diagram-center.net {
+  border-radius: 999px;
+}
+.netlist-diagram-center code,
+.netlist-diagram-branch code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.netlist-diagram-center span,
+.netlist-diagram-branch span {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.netlist-diagram-branches {
+  position: relative;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.netlist-diagram-branches:not(:empty)::before {
+  content: "";
+  position: absolute;
+  top: 21px;
+  bottom: 21px;
+  width: 1px;
+  background: var(--wire);
+}
+.netlist-diagram-branches.left::before { right: 0; }
+.netlist-diagram-branches.right::before { left: 0; }
+.netlist-diagram-branch {
+  position: relative;
+  min-width: 0;
+}
+.netlist-diagram-branches.left .netlist-diagram-branch { padding-right: var(--branch-gap); }
+.netlist-diagram-branches.right .netlist-diagram-branch { padding-left: var(--branch-gap); }
+.netlist-diagram-branch::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: var(--branch-gap);
+  border-top: 1px solid var(--wire);
+}
+.netlist-diagram-branches.left .netlist-diagram-branch::before { right: 0; }
+.netlist-diagram-branches.right .netlist-diagram-branch::before { left: 0; }
+.netlist-diagram-branch::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 3px);
+  pointer-events: none;
+}
+.netlist-diagram-branch.incoming::after,
+.netlist-diagram-branch.outgoing::after {
+  border-left: 6px solid var(--wire);
+  border-block: 3px solid transparent;
+}
+.netlist-diagram-branch.incoming::after { right: 6px; }
+.netlist-diagram-branch.outgoing::after { left: calc(var(--branch-gap) - 10px); }
+.netlist-diagram-branch.both::after {
+  left: 11px;
+  width: 6px;
+  height: 6px;
+  background: var(--wire);
+  transform: rotate(45deg);
+}
+.netlist-diagram-branch.unknown::before { border-top-style: dashed; }
+.netlist-diagram-branch > button,
+.netlist-diagram-branch > div {
+  box-sizing: border-box;
+  width: 100%;
+  height: 42px;
+  min-width: 0;
+  padding: 4px 7px;
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  text-align: start;
+  border: 1px solid var(--color-rule);
+  border-radius: 5px;
+}
+.netlist-diagram-branch > button:hover,
+.netlist-diagram-branch > button:focus-visible {
+  border-color: var(--wire);
+}
+
+.netlist-diagram-branch > button::after {
+  content: "";
+  position: absolute;
+  width: var(--branch-gap);
+  height: 22px;
+  top: calc(50% - 11px);
+}
+.netlist-diagram-branches.left button::after { right: 0; }
+.netlist-diagram-branches.right button::after { left: 0; }
+
+.netlist-cone {
+  display: grid;
+  gap: 8px;
+}
+.netlist-cone-scroll {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(210px, 1fr));
+  gap: 16px;
+  overflow: auto;
+  max-height: 360px;
+  padding: 8px;
+  border: 1px solid var(--color-rule);
+  border-radius: 6px;
+}
+.netlist-cone-flow {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+}
+.netlist-cone-flow ul {
+  list-style: none;
+  margin: 3px 0 0;
+  padding-left: 12px;
+  min-width: 0;
+}
+.netlist-cone-flow li {
+  --cone-wire: var(--color-rule);
+  position: relative;
+  padding: 4px 0 0 10px;
+  border-left: 1px solid var(--cone-wire);
+}
+.netlist-cone-flow li[data-highlight="true"] {
+  --cone-wire: var(--color-accent);
+}
+.netlist-cone-flow li::before {
+  position: absolute;
+  content: "";
+  top: 18px;
+  left: 0;
+  width: 9px;
+  border-top: 1px solid var(--cone-wire);
+}
+.netlist-cone-flow li > button {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  text-align: left;
+  border-color: var(--cone-wire);
+}
+.netlist-cone-flow li > button[aria-pressed="true"],
+.netlist-cone > .netlist-actions > button[aria-pressed="true"] {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+.netlist-cone-flow li > button code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.netlist-cone-flow li > button span {
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+.netlist-path {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--color-rule);
+  border-radius: 6px;
+}
+
+.netlist-path-title {
+  overflow-wrap: anywhere;
+  color: var(--color-accent);
+}
+
+.netlist-path ul {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
+
+.netlist-path li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: center;
+}
+
+.netlist-path-signals {
+  display: grid;
+  gap: 2px;
+}
+
+.netlist-path-signals button,
+.netlist-path-cell {
+  position: relative;
+  min-width: 0;
+  color: var(--color-accent);
+}
+
+.netlist-path button code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.netlist-path-signals:first-child button {
+  margin-right: 18px;
+}
+
+.netlist-path-signals:last-child button {
+  margin-left: 18px;
+}
+
+.netlist-path-signals button::after {
+  position: absolute;
+  top: 50%;
+  width: 18px;
+  border-top: 2px solid currentColor;
+  content: "";
+}
+
+.netlist-path-signals:first-child button::after {
+  left: 100%;
+}
+
+.netlist-path-signals:last-child button::after {
+  right: 100%;
+}
+
+.netlist-path-modes {
+  margin-top: 8px;
+}

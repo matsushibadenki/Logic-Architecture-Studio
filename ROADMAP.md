@@ -61,7 +61,7 @@
 
 ## UI / Rendering
 
-- 🟠 [Next] Reconcile the three previously failing standalone UNGE renderer checks for localized port labels, repeated moves and high fan-out updates with the current LOD and index behavior. Keep fresh-rebuild equivalence covered.
+- 🟢 [Done] Standalone UNGE regression tests cover zoom-dependent port labels, overview symbols and wire width, group headings, theme colors, and retained drawing after repeated moves. A 4,299-wire fan-out test verifies incremental move and Undo, plus full rebuild on removal and restoration. All four macOS GPU tests pass.
 
 - 🟢 [Done] Smallest zoom level (<0.35) uses full role-colored tiles and large centered bold white symbols; detailed/intermediate layouts retained. All ten node kinds verified with Metal rendering and LOD boundary tests; browser zoom-out/zoom-in transitions visually verified.
 
@@ -181,6 +181,8 @@
 - 🟢 [Done] Isolated revision-bound candidate documents, common vectors, comparison and guarded GUI adoption.
 - 🟢 [Done] Regression-detection example using baseline, ADD→SUB, XOR→OR candidates.
 - 🟢 [Done] External verification and synthesis job IDs, status polling and cancellation via UI and MCP. Cancelling stops the tool process group before another job can run. Verified cancellation during real Verilator compilation and Yosys synthesis, then successful reruns.
+- 🟢 [Done] Generate synthesis RTL from a captured revision outside the workspace lock. Check cancellation and deadlines before starting tool stages, identify the failing stage in timeout and process-monitor errors, and guard synthesis result publication against cancellation.
+- 🟢 [Done] Reduce Verilator C++ build work for bounded verification and allow 240 seconds for compile and simulation under host contention. Verified on macOS by cancelling an active compilation and rerunning the same 320-vector ALU verification to completion. See docs/RTL-VERIFICATION.md.
 - 🟢 [Done] Unix external-tool resource limits inherited by child processes: 64 MiB per output file and core dumps disabled. Existing log, VCD and wall-clock limits also apply.
 - 🟢 [Done] Verification and synthesis monitor each run directory across tool stages, with a 256 MiB aggregate file-size budget and an 8,192-entry limit. Checks run during execution and before accepting the tool result.
 - 🟢 [Done] macOS EDA tools and their child processes run under Seatbelt with network access denied and writes limited to the run directory and /dev/null. Compiler temporary files and Clang module cache stay in the run directory.
@@ -188,7 +190,25 @@
 - 🟢 [Done] macOS monitors each EDA process group for more than 64 processes or 4 GiB of summed resident memory and stops the group on a sampled overrun.
 - 🟢 [Done] EDA tools inherit a 120 CPU-second per-process limit on Unix. On macOS the runner also stops the process group when sampled CPU time exceeds 90 seconds in a stage, including work already attributed to reaped children.
 - 🟢 [Done] Linux external EDA stages support delegated cgroup v2 through `LAS_EDA_CGROUP`. The kernel enforces two CPU cores of bandwidth and a 4 GiB memory limit with group OOM killing. The runner stops the cgroup at a cumulative 45 CPU-second stage budget.
-- 🟠 [Next] Kernel-enforced aggregate CPU and memory limits on macOS and broader process isolation on other platforms.
+- 🟢 [Done] Verify on macOS that the sampled CPU and resident-memory limits stop the EDA tool and its child process, then run Icarus verification and Yosys synthesis successfully in the same workspace. The regression uses reduced group limits.
+- ⭕️ [Pending] Native macOS kernel enforcement of aggregate CPU and memory remains blocked by the absence of a supported per-process-group quota API. Darwin EDA runs use inherited per-process limits and sampled group limits.
+- 🟢 [Done] Optional Docker Desktop Linux guest for macOS EDA stages. The guest kernel enforces cgroup v2 CPU bandwidth and memory limits. Verified kernel throttling and OOM, descendant shutdown and Icarus/Yosys reruns on an Apple Silicon Mac. See docs/RTL-VERIFICATION.md.
+- 🟢 [Done] macOS Preferences → EDA tools selects the execution backend, checks Docker and the local image, and restores the workspace selection after reopening. Verified Icarus 320/320 and Yosys synthesis from Results → Tools after app restart.
+- 🟢 [Done] macOS EDA Preferences can request Docker Desktop startup, wait for a compatible connection, and build a missing guest image with live progress and logs. Verified an isolated connection outage and recovery, a new local image, and Icarus 320/320 plus Yosys from the app.
+- 🟢 [Done] Verify cold Docker Desktop startup on macOS with zero running containers before shutdown. EDA Preferences showed a disconnected daemon, launched Docker Desktop, and automatically restored the connection and image status. Linux guest Icarus passed 320/320 vectors and Yosys produced a netlist after startup.
+- 🟢 [Done] After Docker Desktop recovery, ran Linux guest Yosys synthesis from macOS Results → Tools and observed the job complete in the panel. Verified the same job's successful result and generated `netlist.json` with the `las_ALU32` module, 4 ports and 318 cells.
+- 🟢 [Done] Preview a successful Yosys job’s netlist in Results → Tools with paged JSON, and export it with the macOS Save dialog. Verified Linux guest synthesis, preview navigation, and a byte-identical copy saved to a separately chosen folder.
+- 🟢 [Done] Browse Yosys modules, typed ports and cells in Results → Tools. Filter names and cell types before paging. macOS Linux-guest QA verified 4 ports and 318 cells, port-name filtering, 64 MUX matches across two pages, and combined cell-name/type filtering.
+- 🟢 [Done] Trace Yosys cell and module-port pins by exact bit ID in Results → Tools. Follow named nets to connected cells and ports and return to the filtered list. macOS Linux-guest QA traced an AND input through bit 30 to an XNOR input and module input n_a[28].
+- 🟢 [Done] Show a directional connection diagram for selected Yosys cells, ports and nets in Results → Tools. macOS Linux-guest QA followed an AND input wire to its fan-out and clicked through to an XNOR cell and module input n_a[28].
+- 🟢 [Done] Expand Yosys netlist connections 1–4 stages upstream and downstream in Results → Tools. Selecting a branch highlights its path from the root and its continuations. macOS QA used a fresh Linux-guest ALU32 synthesis to verify two-stage expansion from net #104 to module inputs and downstream fan-out, and visually confirmed that selecting #106 highlights its path while the #110 branch stays unselected.
+- 🟢 [Done] Select a start and end signal in Results → Tools and highlight only their directed structural connections, including fan-out branches that reconverge before the endpoint.
+- 🟢 [Done] macOS QA used a fresh Linux-guest Yosys synthesis of ALU32. Tracing from #141 to #70 kept both branches via #144 and #146, excluded the unrelated #148 branch, and opened the reconvergence cell from the highlighted view.
+- 🟢 [Done] Show shortest and longest logic depth in Results → Tools and switch the highlight between all routes and routes tied for either depth. Count one stage per synthesized cell. If a feedback loop is on the route, keep the shortest depth and show the longest depth as undefined.
+- 🟢 [Done] macOS QA synthesized ALU32 in the Linux guest and verified #132 → #68. The shortest mode showed the direct one-cell branch, and the longest mode showed the two-cell branch via #134 into the same merge cell.
+- 🟢 [Done] Detect and highlight one longest combinational path per selected netlist module in Results → Tools. Use input ports and register Q pins as launch points, and output ports and register D pins as endpoints. Count synthesized combinational cells and report boundary-reachable combinational loops. Analyze retained submodules individually.
+- 🟢 [Done] macOS QA synthesized an 8-bit XOR/adder circuit with three registers in the Linux guest. The app automatically highlighted the 11-cell path from register Q on net #36 to register D on net #99, and opened the destination register pins from the highlighted path.
+- 🟠 [Next] Broader process isolation on other platforms.
 - 🟢 [Done] One-shot design proposals in Preferences from OpenAI, Google Gemini and OpenAI-compatible local servers. The Rust service validates the circuit and source revision before showing a reviewable diff, and the user explicitly applies the patch.
 - 🟢 [Done] Codex and Google Antigravity setup for the workspace MCP tools, including the authenticated desktop approval flow. See docs/MCP.md.
 - 🟢 [Done] Codex CLI MCP smoke test on macOS. Discovered 49 tools and executed `project.inspect` over stdio against a disposable workspace.

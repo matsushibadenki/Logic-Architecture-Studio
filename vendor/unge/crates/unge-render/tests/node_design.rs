@@ -49,6 +49,7 @@ fn role_colors_follow_cables_and_port_centres_without_mutating_document() {
         "image".into(),
         NodeLabels {
             tone: NodeTone::Violet,
+            symbol: "I".into(),
             ..Default::default()
         },
     )]);
@@ -99,8 +100,14 @@ fn role_colors_follow_cables_and_port_centres_without_mutating_document() {
                     theme,
                 )
                 .unwrap();
-            assert!(overview.quads.iter().all(|q| q.params[3] == 0.));
-            assert!(overview.labels.is_empty());
+            assert_eq!((overview.visible_nodes, overview.visible_edges), (2, 1));
+            let cable = &overview.quads[1];
+            assert_eq!(cable.color, tone);
+            assert!((cable.rect[3] * 0.25 - 1.5).abs() < f32::EPSILON);
+            assert_eq!(overview.labels.len(), 2);
+            assert!(overview.labels.iter().all(|label| {
+                label.text == "I" && label.centered && label.bold && label.color == [1.; 4]
+            }));
         }
     }
     assert_eq!(editor.document().placement()[&Id::from_u128(1)].x, 30.);

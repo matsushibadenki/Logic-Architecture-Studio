@@ -12,12 +12,12 @@ use std::{
 };
 #[cfg(unix)]
 const TOOL_FILE_LIMIT: u64 = 64 * 1024 * 1024;
-const LOG_LIMIT: u64 = 4 * 1024 * 1024;
+pub(crate) const LOG_LIMIT: u64 = 4 * 1024 * 1024;
 
 const RUN_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 const RUN_ARTIFACT_ENTRIES: usize = 8192;
 
-fn check_run_artifacts(root: &Path) -> Result<(), String> {
+pub(crate) fn check_run_artifacts(root: &Path) -> Result<(), String> {
     let mut directories = vec![root.to_path_buf()];
     let mut bytes = 0u64;
     let mut entries = 0;
@@ -157,6 +157,9 @@ fn tool_command(binary: &Path, dir: &Path) -> Result<Command, String> {
 }
 
 #[cfg(target_os = "macos")]
+const MACOS_GROUP_LIMITS: (u64, Duration) = (4 * 1024 * 1024 * 1024, Duration::from_secs(90));
+
+#[cfg(target_os = "macos")]
 fn check_process_group(
     group: u32,
     max_resident_bytes: u64,
@@ -220,6 +223,33 @@ fn check_process_group(
     Ok(())
 }
 
+// The C++ build can spend minutes waiting for CPU on a busy host.
+pub(crate) const VERILATOR_WALL_LIMIT: Duration = Duration::from_secs(240);
+
+pub(crate) fn verilator_arguments(top: &str, trace: bool) -> Vec<&str> {
+    let mut args = vec!["--binary", "--timing"];
+    if trace {
+        args.push("--trace");
+    }
+    args.extend([
+        "--top-module",
+        top,
+        "--Mdir",
+        "obj_dir",
+        "-o",
+        "las_sim",
+        "--build-jobs",
+        "2",
+        // Each verification builds a fresh executable for a bounded stimulus set.
+        "-MAKEFLAGS",
+        "OPT_FAST=-O0 OPT_GLOBAL=-O0",
+        "-Wno-fatal",
+        "design.v",
+        "testbench.v",
+    ]);
+    args
+}
+
 pub(crate) fn execute(
     binary: &Path,
     args: &[&str],
@@ -228,7 +258,14 @@ pub(crate) fn execute(
     deadline: Instant,
 ) -> Result<bool, String> {
     crate::jobs::checkpoint()?;
+    if Instant::now() >= deadline {
+        return Err(format!("Tool timed out before starting {log_name}"));
+    }
     check_run_artifacts(dir)?;
+    #[cfg(target_os = "macos")]
+    if crate::tool_guest::enabled() {
+        return crate::tool_guest::execute(binary, args, dir, log_name, deadline);
+    }
     #[cfg(target_os = "macos")]
     {
         let volume = crate::tool_volume::ToolVolume::open(dir)?;
@@ -244,6 +281,7 @@ pub(crate) fn execute(
             &volume.work,
             log_name,
             deadline,
+            MACOS_GROUP_LIMITS,
         );
         if result.is_ok() {
             volume.publish(dir)?;
@@ -271,6 +309,7 @@ fn execute_stage(
     dir: &Path,
     log_name: &str,
     deadline: Instant,
+    #[cfg(target_os = "macos")] group_limits: (u64, Duration),
 ) -> Result<bool, String> {
     crate::jobs::checkpoint()?;
     check_run_artifacts(dir)?;
@@ -323,6 +362,10 @@ fn execute_stage(
             .attach(&mut command)
             .map_err(|error| format!("Join EDA cgroup: {error}"))?;
     }
+    crate::jobs::checkpoint()?;
+    if Instant::now() >= deadline {
+        return Err(format!("Tool timed out before starting {log_name}"));
+    }
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     crate::jobs::stage(log_name);
     let mut last_scan = Instant::now();
@@ -337,8 +380,7 @@ fn execute_stage(
         #[cfg(target_os = "macos")]
         let quota_error = quota_error.or_else(|| {
             if matches!(status, Ok(None)) {
-                check_process_group(child.id(), 4 * 1024 * 1024 * 1024, Duration::from_secs(90))
-                    .err()
+                check_process_group(child.id(), group_limits.0, group_limits.1).err()
             } else {
                 None
             }
@@ -362,8 +404,9 @@ fn execute_stage(
         let vcd_excessive = fs::metadata(dir.join("simulation.vcd"))
             .is_ok_and(|m| m.len() > crate::rtl_stimuli::VCD_LIMIT);
         let cancelled = crate::jobs::cancelled();
+        let timed_out = Instant::now() >= deadline;
         if cancelled
-            || Instant::now() >= deadline
+            || timed_out
             || excessive
             || vcd_excessive
             || status.is_err()
@@ -382,21 +425,20 @@ fn execute_stage(
             if let Some(Err(error)) = cleanup {
                 return Err(format!("Stop EDA cgroup: {error}"));
             }
-            if !cancelled && !excessive && !vcd_excessive {
-                if let Some(error) = quota_error.or(artifact_error) {
-                    return Err(error);
-                }
-            }
-            return Err(if cancelled {
-                "Job cancelled"
+            let error = if cancelled {
+                "Job cancelled".into()
             } else if vcd_excessive {
-                "VCD exceeds 12 MiB"
+                "VCD exceeds 12 MiB".into()
             } else if excessive {
-                "Tool output exceeded 4 MiB"
+                "Tool output exceeded 4 MiB".into()
+            } else if let Some(error) = quota_error.or(artifact_error) {
+                error
+            } else if let Err(error) = status {
+                format!("Could not monitor EDA tool during {log_name}: {error}")
             } else {
-                "Tool timed out or could not be monitored"
-            }
-            .into());
+                format!("Tool timed out during {log_name}")
+            };
+            return Err(error);
         }
         if let Some(status) = status.map_err(|e| e.to_string())? {
             #[cfg(unix)]
@@ -555,41 +597,35 @@ fn run_engine_source(
         serde_json::to_vec(&reference).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now()
+        + match engine {
+            Engine::Icarus => Duration::from_secs(30),
+            Engine::Verilator => VERILATOR_WALL_LIMIT,
+        };
     let mut result = json!({"revision":revision,"backend":engine.id(),"engine":format!("{} / Rust · sampled vectors (not formal proof)",engine.label()),"success":false,"stage":"compile","total":vectors.len(),"rtl_passed":0,"contract_passed":contract.passed,"failures":contract.failures,"artifact_directory":dir});
     let outcome = (|| -> Result<(), String> {
+        let icarus = [
+            "-g2012",
+            "-s",
+            "__las_verification_tb",
+            "-o",
+            "simulation.vvp",
+            "design.v",
+            "testbench.v",
+        ];
+        let verilator;
         let arguments: &[&str] = match engine {
-            Engine::Icarus => &[
-                "-g2012",
-                "-s",
-                "__las_verification_tb",
-                "-o",
-                "simulation.vvp",
-                "design.v",
-                "testbench.v",
-            ],
-            Engine::Verilator => &[
-                "--binary",
-                "--timing",
-                "--top-module",
-                "__las_verification_tb",
-                "--Mdir",
-                "obj_dir",
-                "-o",
-                "las_sim",
-                "--build-jobs",
-                "2",
-                "-Wno-fatal",
-                "design.v",
-                "testbench.v",
-            ],
+            Engine::Icarus => &icarus,
+            Engine::Verilator => {
+                verilator = verilator_arguments("__las_verification_tb", false);
+                &verilator
+            }
         };
         if !execute(&compiler, arguments, &dir, "compile.log", deadline)? {
             return Err("RTL compilation failed".into());
         }
         result["stage"] = json!("simulation");
         let runtime = runtime.unwrap_or_else(|| dir.join("obj_dir/las_sim"));
-        let runtime = runtime.canonicalize().map_err(|e| e.to_string())?;
         let args: &[&str] = match engine {
             Engine::Icarus => &["-n", "simulation.vvp"],
             Engine::Verilator => &[],
@@ -1459,6 +1495,18 @@ mod tests {
     #[ignore = "Requires child processes"]
     fn tool_deadline_and_output_limit_fail_closed() {
         let root = Root::new("limits");
+        let expired = execute(
+            Path::new("/bin/sh"),
+            &["-c", "touch launched"],
+            &root.0,
+            "expired.log",
+            Instant::now(),
+        );
+        assert_eq!(
+            expired.unwrap_err(),
+            "Tool timed out before starting expired.log"
+        );
+        assert!(!root.0.join("launched").exists());
         assert!(execute(
             Path::new("/bin/sh"),
             &["-c", "sleep 60"],
@@ -1498,6 +1546,8 @@ mod tests {
             dir,
             "artifact.log",
             Instant::now() + Duration::from_secs(5),
+            #[cfg(target_os = "macos")]
+            MACOS_GROUP_LIMITS,
         );
         assert_ne!(result, Ok(true));
         let size = fs::metadata(dir.join("artifact.bin")).unwrap().len();
@@ -1514,6 +1564,8 @@ mod tests {
             &root.0,
             "artifact.log",
             Instant::now() + Duration::from_secs(5),
+            #[cfg(target_os = "macos")]
+            MACOS_GROUP_LIMITS,
         );
         assert_eq!(result.unwrap_err(), "Tool artifacts exceeded 256 MiB");
     }
@@ -1583,6 +1635,12 @@ mod tests {
             .unwrap()
             .parse::<u32>()
             .unwrap();
+        assert_tool_child_stopped(pid);
+        assert_eda_tools_can_rerun(&root.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_tool_child_stopped(pid: u32) {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let output = Command::new("/bin/ps")
@@ -1599,8 +1657,11 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
 
-        let service = crate::Service::open(&root.0).unwrap();
+    #[cfg(target_os = "macos")]
+    fn assert_eda_tools_can_rerun(root: &Path) {
+        let service = crate::Service::open(root).unwrap();
         for (method, args) in [
             (
                 "verify.rtl",
@@ -1618,6 +1679,45 @@ mod tests {
             assert_eq!(result["success"], true, "{result}");
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "Requires macOS child processes, Icarus Verilog and Yosys"]
+    fn sampled_cpu_and_memory_limits_stop_children_and_allow_eda_reruns() {
+        let root = Root::new("group-rerun");
+        for (name, limits, script, reason) in [
+            (
+                "cpu",
+                (u64::MAX, Duration::from_millis(200)),
+                "(while :; do :; done) & echo $!; wait",
+                "CPU time",
+            ),
+            (
+                "memory",
+                (24 * 1024 * 1024, Duration::MAX),
+                "/usr/bin/awk 'BEGIN { for (i=0; i<1000000; i++) a[i]=i; while (1) {} }' & echo $!; wait",
+                "resident memory",
+            ),
+        ] {
+            let dir = root.0.join(name);
+            fs::create_dir(&dir).unwrap();
+            let volume = crate::tool_volume::ToolVolume::open(&dir).unwrap();
+            let log_name = "group.log";
+            let error = execute_stage(
+                Path::new("/bin/sh"),
+                &["-c", script],
+                &volume.work,
+                log_name,
+                Instant::now() + Duration::from_secs(20),
+                limits,
+            )
+            .unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            let pid = log(&volume.work, log_name).trim().parse().unwrap();
+            assert_tool_child_stopped(pid);
+        }
+        assert_eda_tools_can_rerun(&root.0);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "Requires macOS child processes and disk images"]

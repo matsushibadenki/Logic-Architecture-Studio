@@ -49,7 +49,11 @@ export default defineConfig({
               request.actor = "gui";
               const socket = net.createConnection(coreSocket());
               let response = "";
-              socket.setTimeout(40000);
+              const directVerilator =
+                (request.method === "verify.rtl" ||
+                  request.method === "simulation.rtl_testbench") &&
+                request.args?.engine === "verilator";
+              socket.setTimeout(directVerilator ? 255000 : 40000);
               socket.on("connect", () =>
                 socket.write(JSON.stringify(request) + "\n"),
               );

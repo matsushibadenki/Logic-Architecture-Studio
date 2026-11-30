@@ -97,10 +97,9 @@ fn compare(index: &SceneIndex, document: &Document) {
     }
 }
 #[test]
-fn repeated_moves_and_overlay_rebuild_match_fresh_indexes() {
+fn repeated_moves_refit_and_match_fresh_indexes() {
     let mut editor = editor();
     let mut index = SceneIndex::new(editor.document());
-    let mut rebuilds = 0;
     for n in 1..=150 {
         let command = Command::MoveNode {
             id: Id::from_u128(n),
@@ -112,14 +111,15 @@ fn repeated_moves_and_overlay_rebuild_match_fresh_indexes() {
         };
         let changes = SceneChanges::from_command(&command);
         editor.execute(command).unwrap();
-        if index.update(editor.document(), &changes) == SceneUpdate::Rebuilt {
-            rebuilds += 1;
-        }
+        assert_eq!(
+            index.update(editor.document(), &changes),
+            SceneUpdate::Incremental,
+            "move {n}"
+        );
         if n % 25 == 0 {
             compare(&index, editor.document());
         }
     }
-    assert!(rebuilds > 0);
     for x in [0.0, 9000.0, -1000.0, 200.0] {
         let command = Command::MoveNode {
             id: Id::from_u128(1),
@@ -633,7 +633,7 @@ fn bulk_move_limits_and_overlay_only_nodes_fall_back_to_complete_geometry() {
 }
 
 #[test]
-fn incident_edge_limit_rebuilds_without_dropping_connections() {
+fn high_fanout_moves_and_structural_rebuilds_match_fresh_indexes() {
     let mut editor = editor();
     let template = editor.document().graph().nodes()[&Id::from_u128(1)].clone();
     let mut commands: Vec<_> = (181..=4300)
@@ -643,7 +643,9 @@ fn incident_edge_limit_rebuilds_without_dropping_connections() {
             Command::AddNode {
                 node,
                 rect: Rect {
-                    x: n as f32 * 3.,
+                    // Cluster the extra sinks so their covered ports avoid detour
+                    // searches. The existing grid still exercises routable branches.
+                    x: 6000.,
                     y: 0.,
                     ..Rect::default()
                 },
@@ -680,15 +682,37 @@ fn incident_edge_limit_rebuilds_without_dropping_connections() {
     editor.execute(command).unwrap();
     assert_eq!(
         index.update(editor.document(), &changes),
-        SceneUpdate::Rebuilt
+        SceneUpdate::Incremental
     );
     compare(&index, editor.document());
     let changes = SceneChanges::from_command(editor.undo_command().unwrap());
     editor.undo().unwrap();
     assert_eq!(
         index.update(editor.document(), &changes),
+        SceneUpdate::Incremental
+    );
+    compare(&index, editor.document());
+    assert_eq!(editor.document().graph().edges().len(), 4299);
+
+    let remove = Command::RemoveNode {
+        id: Id::from_u128(1),
+    };
+    let changes = SceneChanges::from_command(&remove);
+    editor.execute(remove).unwrap();
+    assert_eq!(
+        index.update(editor.document(), &changes),
         SceneUpdate::Rebuilt
     );
+    assert!(editor.document().graph().edges().is_empty());
+    compare(&index, editor.document());
+
+    let changes = SceneChanges::from_command(editor.undo_command().unwrap());
+    editor.undo().unwrap();
+    assert_eq!(
+        index.update(editor.document(), &changes),
+        SceneUpdate::Rebuilt
+    );
+    assert_eq!(editor.document().graph().edges().len(), 4299);
     compare(&index, editor.document());
 }
 

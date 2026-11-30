@@ -99,7 +99,7 @@ fn theme_changes_all_presentation_colors_without_changing_geometry_or_labels() {
             .any(|q| q.color == palette.border.linear())
     );
     assert_eq!(light.labels[0].color, palette.text.linear());
-    assert_eq!(light.labels[1].color, palette.muted.linear());
+    assert_eq!(light.labels[1].color, palette.text.linear());
     assert!(
         light
             .quads

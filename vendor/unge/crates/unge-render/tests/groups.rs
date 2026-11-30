@@ -65,7 +65,13 @@ fn frames_titles_order_and_lod_follow_members() {
         )
         .unwrap();
     assert_eq!(overview.visible_groups, 1);
-    assert!(overview.labels.is_empty());
+    assert_eq!(overview.labels.len(), overview.visible_nodes);
+    assert!(
+        overview
+            .labels
+            .iter()
+            .all(|label| label.text == "?" && label.centered && label.bold)
+    );
     // Frame intersects the view even though every member is outside it.
     let enclosed = index
         .scene(

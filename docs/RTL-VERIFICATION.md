@@ -21,9 +21,32 @@ Success requires both counts to equal the vector total. RTL/Rust agreement alone
 
 The service captures the document Arc only after checking `expected_revision`, then releases the Workspace mutex. One RTL job per service is allowed. It generates validated `design.v` and `testbench.v`, compiles with fixed `iverilog -g2012 -s __las_verification_tb -o simulation.vvp design.v testbench.v`, and executes `vvp -n simulation.vvp`. No shell or client-provided RTL, command, path or script is accepted. See the official [compiler flags](https://steveicarus.github.io/iverilog/usage/command_line_flags.html) and [runtime flags](https://steveicarus.github.io/iverilog/usage/vvp_flags.html).
 
-Compile and simulation share a 30-second external-process deadline. Output is monitored every 20 ms with a 4 MiB per-phase ceiling; output may overshoot between checks. Unix process groups are terminated on timeout/output overflow and the child is reaped. This is not an OS sandbox, hard memory/CPU/disk quota or user-cancellable job system; those remain unfinished ROADMAP work. The Rust preparation/evaluation phase is not covered by that external-process deadline.
+Compile and simulation share an external-process deadline of 30 seconds for Icarus and 240 seconds for Verilator. The runner checks output about every 20 ms and stops the Unix process group on cancellation, timeout or output overflow. Each stage has a 4 MiB log ceiling. Output can overshoot between checks. The Rust preparation phase runs before the external-process deadline. Synthesis generates Verilog from the revision captured at startup, while the workspace remains available for editing and synchronization.
+
+On macOS, Seatbelt restricts network access and write locations. A 256 MiB volume bounds stage files, and the runner samples process-group CPU and resident memory. On Linux, a configured delegated cgroup v2 enforces aggregate CPU bandwidth and memory limits. On macOS, the aggregate CPU and resident-memory thresholds are sampled in userspace and can be exceeded between samples. The kernel-enforced CPU limit inherited by children applies per process. XNU resource coalitions provide aggregate accounting and jetsam uses memory pressure for reclamation. These mechanisms do not provide a supported quota API for an arbitrary EDA process group. [XNU resource coalitions](https://github.com/apple-oss-distributions/xnu/blob/main/doc/observability/coalitions.md) See ROADMAP.md for platform coverage and remaining work.
 
 Each `.logic/runs/rtl-<backend>-<revision>-<timestamp>/` contains generated source, testbench, input/expected vectors, Rust reference outputs, compiler/simulator logs, compiled image when available, and `result.json`. Compilation/runtime/protocol failures cannot become success. Unknown X/Z values count as mismatches. Missing, duplicate or out-of-order vector rows and a missing completion marker reject the run. At most 20 mismatch messages are returned per comparison; GUI log excerpts are capped at 256K characters. Tool absence and invalid inputs/revision are rejected before execution. On macOS, PATH is preferred, then `/opt/homebrew/bin` and `/usr/local/bin` are checked for Finder launches.
+
+
+## Linux guest on macOS
+
+Open **Preferences → EDA tools** on macOS. If Docker is disconnected, use **Start Docker Desktop**. The pane waits for the local Linux cgroup v2 daemon to become ready. If the image is missing, use **Build image**. The app builds its bundled recipe, shows live Docker build output, and checks that the image exists when the build finishes. You can close the Preferences window and reopen it while setup continues in the workspace service.
+
+Select **Linux** and click **Apply** to use the guest for subsequent EDA runs. The selection is stored per workspace. For shell-launched services, `LAS_EDA_GUEST_IMAGE` selects the default backend before a preference is saved and can supply a custom local image tag. The equivalent command-line build is:
+
+```sh
+docker build -t las-eda-guest:bookworm scripts/eda-guest
+```
+
+The opt-in backend uses the local Docker Desktop socket and an image already present in its image store. Each stage starts a disposable Linux container with a private cgroup namespace, no network, a read-only root, and only the EDA run directory shared for inputs and artifacts. The artifact directory is checked against the service's existing size and entry budgets. Guest artifacts use this monitored bind mount. Native EDA stages use their capacity-limited macOS volume.
+
+Each stage verifies `cpu.max`, `memory.max`, and `memory.swap.max` before starting the tool. The guest kernel enforces a two-core CPU bandwidth ceiling and a 4 GiB aggregate memory limit with swap disabled. A stage supervisor reads kernel counters and exits its PID namespace after an OOM kill or a cumulative 45 CPU-seconds. Exiting the namespace stops remaining descendants. Cancellation and wall deadlines force-remove the container. [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/)
+
+The macOS integration test uses reduced limits to check nonzero kernel CPU throttling, a kernel OOM kill, and that background descendants cannot finish after either event. It then runs the 320-vector Icarus verification and Yosys synthesis in the same workspace. The saved-stimulus test also exercises Icarus and Verilator with signed values, reset and VCD in the guest.
+
+```sh
+LAS_EDA_GUEST_IMAGE=las-eda-guest:bookworm cargo test -p studio-service --lib guest_kernel_limits_stop_descendants_and_eda_reruns -- --ignored
+```
 
 ## Verification
 
@@ -40,9 +63,12 @@ The new GUI flow was exercised in Japanese. Windows/Linux packaging/interaction 
 
 ## Verilator adapter — 2026-11-10
 
-🟢 [Done] `verify.rtl` accepts optional `engine: "icarus" | "verilator"`. Omitting it retains the Icarus default. GUI buttons are attached to their tool rows and results display the chosen engine. The generated RTL/testbench, vector contract, strict output parser, revision guard, job serialization, 30-second process deadline and log limits are shared.
+🟢 [Done] `verify.rtl` accepts optional `engine: "icarus" | "verilator"`. Omitting it retains the Icarus default. GUI buttons are attached to their tool rows and results display the chosen engine. The generated RTL/testbench, vector contract, strict output parser, revision guard, job serialization and log limits are shared.
 
-Verilator compiles with fixed `--binary --timing --top-module __las_verification_tb --Mdir obj_dir -o las_sim --build-jobs 2 -Wno-fatal design.v testbench.v`; the service executes the resulting `obj_dir/las_sim` by absolute path. Compilation warnings remain in `compile.log`; warnings alone do not fail the job. The compiled sources and executable remain with the other reproduction artifacts. The absolute run directory also makes relative workspace roots safe. See the official [Verilator argument reference](https://verilator.org/guide/latest/exe_verilator.html).
+Verilator compiles with fixed `--binary --timing --top-module __las_verification_tb --Mdir obj_dir -o las_sim --build-jobs 2 -MAKEFLAGS "OPT_FAST=-O0 OPT_GLOBAL=-O0" -Wno-fatal design.v testbench.v`; the service executes the resulting `obj_dir/las_sim` by absolute path. Compilation warnings remain in `compile.log`; warnings alone do not fail the job. The compiled sources and executable remain with the other reproduction artifacts. Saved-stimulus verification uses the same compiler settings and adds VCD tracing. Each bounded verification builds a fresh C++ executable, so the runner favors shorter builds over optimized simulation throughput. The absolute run directory also makes relative workspace roots safe. See the official [Verilator argument reference](https://verilator.org/guide/latest/exe_verilator.html).
+
+On macOS with Verilator 5.054, a cold build of the 320-vector ALU fixture spent 0.117 seconds elaborating and generating C++, then 190.271 seconds in the build stage during a period of heavy host load. A second cold build with the same source and two build jobs used 18.42 seconds of user CPU time, down from 23.54 seconds. The two runs took 169.18 and 191.28 seconds of elapsed time respectively, with varying host load. The simulation emitted the same 320 result lines in both runs. The interactive deadline includes macOS stage preparation and retains a bounded margin for host contention. In the macOS integration test, cancellation reached a terminal state after 2.18 seconds. A fresh job completed in 10.17 seconds with all 320 RTL outputs matching Rust and the independent contract. The same test also cancelled and reran Yosys successfully.
+
 
 Verilator 5.054 was installed through Homebrew. Real-tool differential tests run the same 320 vectors through both engines at 1/8/32/64 bits, covering the normal ADD/AND/XOR/MUX circuit and SUB/OR/NOT variants. Both engines match Rust and the supplied expectations. Intentionally wrong generated RTL and invalid Verilog are rejected, and `verify.rtl` service dispatch selects Verilator without changing the circuit revision. The shared timeout/output-limit tests remain applicable.
 

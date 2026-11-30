@@ -442,12 +442,12 @@ fn labels_localize_without_changing_ports_follow_previews_and_obey_lod() {
     };
     node.inputs = vec![port("a"), port("b")];
     node.outputs = vec![port("value")];
-    editor
-        .execute(Command::AddNode {
-            node,
-            rect: Rect::default(),
-        })
-        .unwrap();
+    let rect = Rect {
+        width: 288.,
+        height: 288.,
+        ..Rect::default()
+    };
+    editor.execute(Command::AddNode { node, rect }).unwrap();
     let index = SceneIndex::new(editor.document());
     let catalog = [(
         "test".into(),
@@ -481,7 +481,7 @@ fn labels_localize_without_changing_ports_follow_previews_and_obey_lod() {
         Rect {
             x: 80.,
             y: 50.,
-            ..Rect::default()
+            ..rect
         },
     );
     for (locale, title, input) in [
@@ -506,21 +506,47 @@ fn labels_localize_without_changing_ports_follow_previews_and_obey_lod() {
                 .all(|l| l.after_quad == scene.quads.len())
         );
     }
-    assert_eq!(
-        index
-            .scene(Viewport { zoom: 0.5, ..view }, &BTreeSet::new())
-            .unwrap()
+    for (zoom, expected) in [
+        (0.35, vec!["加算"]),
+        (0.4, vec!["加算", "a", "b", "value"]),
+        (0.65, vec!["加算", "入力 A", "b", "value"]),
+    ] {
+        let scene = index
+            .scene_with_labels(
+                Viewport { zoom, ..view },
+                &BTreeSet::new(),
+                &preview,
+                &catalog,
+                Locale::Ja,
+            )
+            .unwrap();
+        let text: Vec<_> = scene
             .labels
-            .len(),
-        1
-    );
+            .iter()
+            .map(|label| label.text.as_str())
+            .collect();
+        assert_eq!(text, expected, "zoom {zoom}");
+    }
+    let compact = [(id, Rect::default())].into();
+    let scene = index
+        .scene_with_labels(
+            view,
+            &BTreeSet::new(),
+            &unge_interaction::Preview {
+                placement: compact,
+                ..Default::default()
+            },
+            &catalog,
+            Locale::En,
+        )
+        .unwrap();
     assert_eq!(
-        index
-            .scene(Viewport { zoom: 0.65, ..view }, &BTreeSet::new())
-            .unwrap()
+        scene
             .labels
-            .len(),
-        1
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Sum", "value"]
     );
     assert!(
         index

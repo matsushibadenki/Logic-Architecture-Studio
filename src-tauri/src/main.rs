@@ -4,6 +4,7 @@ mod drag_measurement;
 mod layout_store;
 mod mcp;
 mod measurement;
+mod netlist;
 mod model;
 mod native;
 mod panels;
@@ -36,6 +37,9 @@ async fn command(
             | "simulation.state"
             | "view.routes"
             | "job.status"
+            | "synthesis.netlist"
+            | "eda.setup.status"
+            | "eda.settings.get"
     );
     if method == "project.sync"
         && args["scope"] == "web"
@@ -419,6 +423,7 @@ fn main() {
             native::open_module,
             native::return_to_workspace,
             save_vcd,
+            netlist::save_netlist,
             testbench_io::save_testbench_csv,
             workspaces::workspace_info,
             workspaces::workspace_pick,

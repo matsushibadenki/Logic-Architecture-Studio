@@ -1,5 +1,11 @@
+#[cfg(target_os = "macos")]
+mod guest_setup;
+#[cfg(target_os = "macos")]
+mod tool_guest;
 mod delta;
 mod jobs;
+pub mod netlist;
+mod netlist_cone;
 pub mod mcp;
 pub mod native_sync;
 mod persistence;
@@ -73,6 +79,8 @@ pub struct Service {
     rtl_job: Arc<Mutex<()>>,
     jobs: Arc<jobs::Jobs>,
     simulation: Arc<Mutex<simulation::Session>>,
+    #[cfg(target_os = "macos")]
+    guest_setup: Arc<Mutex<guest_setup::Setup>>,
 }
 impl Service {
     pub fn open(root: &Path) -> Result<Self, String> {
@@ -103,11 +111,52 @@ impl Service {
             rtl_job: Arc::new(Mutex::new(())),
             jobs: Arc::new(jobs::Jobs::default()),
             simulation: Arc::new(Mutex::new(simulation::Session::default())),
+            #[cfg(target_os = "macos")]
+            guest_setup: Default::default(),
             root: root.into(),
             _lock: Arc::new(lock),
         })
     }
-    pub fn execute(&self, mut req: Request) -> Result<Value, String> {
+    pub fn execute(&self, req: Request) -> Result<Value, String> {
+        if req.method == "eda.settings.get" {
+            #[cfg(target_os = "macos")]
+            return tool_guest::scoped(&self.root, || Ok(tool_guest::status()));
+            #[cfg(not(target_os = "macos"))]
+            return Ok(json!({"supported":false}));
+        }
+        #[cfg(not(target_os = "macos"))]
+        if req.method == "eda.setup.status" {
+            return Ok(json!({"phase":"idle","image":null,"log":"","error":null}));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(req.method.as_str(), "eda.setup.start" | "eda.setup.status") {
+                if req.actor != "gui" {
+                    return Err("EDA setup requires the desktop app".into());
+                }
+                if req.method == "eda.setup.start" {
+                    let action = req.args["action"].as_str().ok_or("Missing EDA setup action")?;
+                    return Ok(json!(guest_setup::start(&self.guest_setup, &self.root, action)?));
+                }
+                return Ok(json!(*self.guest_setup.lock().map_err(|error| error.to_string())?));
+            }
+            if req.method == "eda.settings.set" {
+                if req.actor != "gui" {
+                    return Err("EDA settings require the desktop app".into());
+                }
+                let enabled = req.args["enabled"].as_bool().ok_or("Missing EDA backend selection")?;
+                let _guard = self.state.lock().map_err(|error| error.to_string())?;
+                tool_guest::save(&self.root, enabled)?;
+                return Ok(json!({"enabled":enabled}));
+            }
+            if matches!(req.method.as_str(), "tools.status" | "verify.rtl" | "verify.formal" | "synthesis.run" | "simulation.rtl_testbench") {
+                return tool_guest::scoped(&self.root, || self.execute_inner(req));
+            }
+        }
+        self.execute_inner(req)
+    }
+
+    fn execute_inner(&self, mut req: Request) -> Result<Value, String> {
         if req.method == "design.check_proposal" {
             return proposal_checks::compare(self, req.args);
         }
@@ -156,6 +205,7 @@ impl Service {
         validate_request(&req.method, &req.args)?;
         match req.method.as_str() {
             "job.start" => return self.jobs.start(self, req),
+            "synthesis.netlist" if req.actor == "gui" => return netlist::read(self, &req.args),
             "job.status" | "job.cancel" => {
                 return self.jobs.inspect(&req.args, req.method == "job.cancel")
             }
@@ -231,20 +281,18 @@ impl Service {
                 .rtl_job
                 .try_lock()
                 .map_err(|_| "EDA tool already running")?;
-            let (revision, source, name) = {
+            let (revision, document) = {
                 let state = self.state.lock().map_err(|e| e.to_string())?;
                 if let Some(expected) = req.args["expected_revision"].as_u64() {
                     if expected != state.revision {
                         return Err("Revision conflict".into());
                     }
                 }
-                (
-                    state.revision,
-                    state.document.rtl()?,
-                    state.document.name.clone(),
-                )
+                (state.revision, state.document.clone())
             };
-            return synthesis(&self.root, revision, &source, &name);
+            jobs::checkpoint()?;
+            let source = document.rtl()?;
+            return synthesis(&self.root, revision, &source, &document.name);
         }
         let mut state = self.state.lock().map_err(|e| e.to_string())?;
         if expected_testbench_version.is_some_and(|version| version != state.testbench.version) {
@@ -419,8 +467,15 @@ fn validate_request(method: &str, args: &Value) -> Result<(), String> {
 pub fn call(root: &Path, request: &Request) -> Result<Value, String> {
     let mut stream = UnixStream::connect(socket_path(root))
         .map_err(|e| format!("Start Design Core first (npm run core): {e}"))?;
+    let timeout = if matches!(request.method.as_str(), "verify.rtl" | "simulation.rtl_testbench")
+        && request.args["engine"] == "verilator"
+    {
+        rtl_verification::VERILATOR_WALL_LIMIT + Duration::from_secs(15)
+    } else {
+        Duration::from_secs(40)
+    };
     stream
-        .set_read_timeout(Some(Duration::from_secs(40)))
+        .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     writeln!(stream, "{}", serde_json::to_string(request).unwrap()).map_err(|e| e.to_string())?;
     let mut text = String::new();
@@ -439,6 +494,15 @@ pub fn call(root: &Path, request: &Request) -> Result<Value, String> {
     }
 }
 fn executable(name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if tool_guest::enabled() {
+        return matches!(name, "iverilog" | "vvp" | "yosys" | "verilator")
+            .then(|| Path::new("/usr/bin").join(name));
+    }
+    host_executable(name)
+}
+
+fn host_executable(name: &str) -> Option<PathBuf> {
     let mut directories: Vec<_> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
@@ -478,6 +542,7 @@ pub fn tool_status() -> Value {
     .collect::<Vec<_>>())
 }
 fn synthesis(root: &Path, revision: u64, source: &str, name: &str) -> Result<Value, String> {
+    jobs::checkpoint()?;
     if !design_core::valid_identifier(name) {
         return Err("Invalid synthesis top module".into());
     }
@@ -506,6 +571,7 @@ fn synthesis(root: &Path, revision: u64, source: &str, name: &str) -> Result<Val
         .read_to_string(&mut log)
         .map_err(|e| e.to_string())?;
     let result = json!({"revision":revision,"success":success,"engine":"Yosys","log":log,"artifact_directory":dir,"ppa":null});
+    jobs::begin_publish()?;
     fs::write(
         dir.join("result.json"),
         serde_json::to_vec_pretty(&result).unwrap(),

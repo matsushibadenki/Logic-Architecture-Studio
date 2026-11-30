@@ -212,34 +212,27 @@ fn run_source(
             serde_json::to_vec(&reference).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now()
+            + if engine == "icarus" {
+                Duration::from_secs(30)
+            } else {
+                crate::rtl_verification::VERILATOR_WALL_LIMIT
+            };
+        let icarus = [
+            "-g2012",
+            "-s",
+            "testbench_las_stimuli",
+            "-o",
+            "simulation.vvp",
+            "design.v",
+            "testbench.v",
+        ];
+        let verilator;
         let args: &[&str] = if engine == "icarus" {
-            &[
-                "-g2012",
-                "-s",
-                "testbench_las_stimuli",
-                "-o",
-                "simulation.vvp",
-                "design.v",
-                "testbench.v",
-            ]
+            &icarus
         } else {
-            &[
-                "--binary",
-                "--timing",
-                "--trace",
-                "--top-module",
-                "testbench_las_stimuli",
-                "--Mdir",
-                "obj_dir",
-                "-o",
-                "las_sim",
-                "--build-jobs",
-                "2",
-                "-Wno-fatal",
-                "design.v",
-                "testbench.v",
-            ]
+            verilator = crate::rtl_verification::verilator_arguments("testbench_las_stimuli", true);
+            &verilator
         };
         if !execute(&compiler, args, &dir, "compile.log", deadline)? {
             return Err("RTL compilation failed".into());

@@ -221,7 +221,8 @@ mod tests {
             assert_eq!(first["status"], "running");
             let id = &first["id"];
             let status = || invoke("job.status", json!({"id":id}));
-            let limit = Instant::now() + Duration::from_secs(5);
+            // A cold macOS run can spend several seconds attaching its tool volume.
+            let limit = Instant::now() + Duration::from_secs(45);
             loop {
                 let current = status();
                 assert_eq!(current["status"], "running", "{current}");
@@ -231,26 +232,38 @@ mod tests {
                 assert!(Instant::now() < limit, "{current}");
                 std::thread::sleep(Duration::from_millis(1));
             }
+            let cancel_started = Instant::now();
             let cancel = invoke("job.cancel", json!({"id":id}));
             assert_eq!(cancel["status"], "cancelling");
-            let limit = Instant::now() + Duration::from_secs(5);
+            // The terminal status also waits for the macOS volume to detach.
+            let limit = Instant::now() + Duration::from_secs(45);
             loop {
                 let current = status();
                 if current["status"] == "cancelled" {
                     assert!(current.get("result").is_none());
+                    eprintln!("{method} cancelled in {:.2?}", cancel_started.elapsed());
                     break;
                 }
                 assert_eq!(current["status"], "cancelling", "{current}");
                 assert!(Instant::now() < limit, "{current}");
                 std::thread::sleep(Duration::from_millis(5));
             }
+            let restarted = Instant::now();
             let second = start();
             assert_ne!(second["id"], *id);
-            let limit = Instant::now() + Duration::from_secs(40);
+            let limit = Instant::now()
+                + crate::rtl_verification::VERILATOR_WALL_LIMIT
+                + Duration::from_secs(15);
             loop {
                 let current = invoke("job.status", json!({"id":second["id"]}));
                 if current["status"] == "completed" {
-                    assert_eq!(current["result"]["success"], true, "{current}");
+                    let result = &current["result"];
+                    assert_eq!(result["success"], true, "{current}");
+                    if method == "verify.rtl" {
+                        assert_eq!(result["rtl_passed"], 320);
+                        assert_eq!(result["contract_passed"], 320);
+                    }
+                    eprintln!("{method} rerun completed in {:.2?}", restarted.elapsed());
                     break;
                 }
                 assert_eq!(current["status"], "running", "{current}");

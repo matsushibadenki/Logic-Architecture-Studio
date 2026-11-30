@@ -16,7 +16,11 @@ export function useEdaJob() {
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job>();
   const [error, setError] = useState("");
-  async function run<T>(method: string, args: Record<string, unknown>) {
+  async function run<T>(
+    method: string,
+    args: Record<string, unknown>,
+    onComplete?: (result: T, id: string) => void,
+  ) {
     if (active.current) return;
     active.current = true;
     setBusy(true);
@@ -31,7 +35,11 @@ export function useEdaJob() {
         setJob(current);
       }
       if (current.status === "failed") setError(current.error ?? "");
-      if (current.status === "completed") return current.result as T;
+      if (current.status === "completed") {
+        const result = current.result as T;
+        onComplete?.(result, current.id);
+        return result;
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
