@@ -309,8 +309,32 @@ impl Node {
     }
 }
 
-fn module_output_signal(node: &Node, port: &str) -> String {
-    format!("las_out_{}_{}_{}", node.name.len(), node.name, port)
+pub(crate) fn module_output_signal(node: &Node, port: &str) -> String {
+    named_module_output(&node.name, port)
+}
+
+pub(crate) fn named_module_output(name: &str, port: &str) -> String {
+    format!("las_out_{}_{}_{}", name.len(), name, port)
+}
+
+pub(crate) fn parse_port_values(
+    ports: &BTreeMap<&str, &Node>,
+    values: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, u64>, String> {
+    if values.keys().map(String::as_str).ne(ports.keys().copied()) {
+        return Err("Supply exactly the design signal names".into());
+    }
+    values
+        .iter()
+        .map(|(name, value)| {
+            Ok((
+                name.clone(),
+                ports[name.as_str()]
+                    .parse_value(value)
+                    .map_err(|e| format!("{name}: {e}"))?,
+            ))
+        })
+        .collect()
 }
 
 impl Document {
@@ -319,25 +343,13 @@ impl Document {
         values: &BTreeMap<String, String>,
         kind: Kind,
     ) -> Result<BTreeMap<String, u64>, String> {
-        let ports: BTreeMap<_, _> = self
-            .nodes
+        parse_port_values(&self.signal_ports(kind), values)
+    }
+    pub(crate) fn signal_ports(&self, kind: Kind) -> BTreeMap<&str, &Node> {
+        self.nodes
             .iter()
-            .filter(|n| n.kind == kind)
-            .map(|n| (n.name.as_str(), n))
-            .collect();
-        if values.keys().map(String::as_str).ne(ports.keys().copied()) {
-            return Err("Supply exactly the design signal names".into());
-        }
-        values
-            .iter()
-            .map(|(name, value)| {
-                Ok((
-                    name.clone(),
-                    ports[name.as_str()]
-                        .parse_value(value)
-                        .map_err(|e| format!("{name}: {e}"))?,
-                ))
-            })
+            .filter(|node| node.kind == kind)
+            .map(|node| (node.name.as_str(), node))
             .collect()
     }
     pub fn format_outputs(&self, values: &BTreeMap<String, u64>) -> BTreeMap<String, String> {
@@ -722,106 +734,114 @@ impl Document {
                 continue;
             }
             let get = |port: &str| source_signal(drivers[&(id.as_str(), port)]);
-            if let NodeConfig::Module {
-                definition,
-                inputs,
-                outputs,
-            } = &n.config
-            {
-                let mut ports: Vec<_> = inputs
-                    .iter()
-                    .map(|port| format!(".n_{}({})", port.name, get(&port.name)))
-                    .chain(outputs.iter().map(|port| {
-                        format!(".n_{}({})", port.name, module_output_signal(n, &port.name))
-                    }))
-                    .collect();
-                if clocked[definition] {
-                    ports.extend([".las_clk(las_clk)".into(), ".las_reset(las_reset)".into()]);
-                }
-                rtl += &format!(
-                    "  las_def_{definition} inst_{} ({});\n",
-                    n.name,
-                    ports.join(", ")
-                );
-                continue;
-            }
-            if n.kind == Kind::Register {
-                rtl += &format!(
-                    "  always @(posedge las_clk) {} <= las_reset ? {}'d0 : {};\n",
-                    signal(&id),
-                    n.width,
-                    get("d")
-                );
-                continue;
-            }
-            let expr = match n.kind {
-                Kind::Constant => match &n.config {
-                    NodeConfig::Constant { value } => {
-                        format!("{}'h{:X}", n.width, n.parse_value(value)?)
-                    }
-                    _ => unreachable!(),
-                },
-                Kind::Slice => match n.config {
-                    NodeConfig::Slice { lsb, .. } => {
-                        format!("{}[{}:{}]", get("a"), lsb + n.width - 1, lsb)
-                    }
-                    _ => unreachable!(),
-                },
-                Kind::Concat => format!("{{{}, {}}}", get("hi"), get("lo")),
-                Kind::ZeroExtend | Kind::SignExtend => match n.config {
-                    NodeConfig::ZeroExtend { input_width }
-                    | NodeConfig::SignExtend { input_width } => {
-                        let padding = n.width - input_width;
-                        if padding == 0 {
-                            get("a")
-                        } else {
-                            let fill = if n.kind == Kind::SignExtend {
-                                format!("{}[{}]", get("a"), input_width - 1)
-                            } else {
-                                "1'b0".into()
-                            };
-                            format!("{{{{{padding}{{{fill}}}}}, {}}}", get("a"))
-                        }
-                    }
-                    _ => unreachable!(),
-                },
-                Kind::Output => get("a"),
-                Kind::Not => format!("~{}", get("a")),
-                Kind::Nand | Kind::Nor | Kind::Xnor => format!(
-                    "~({} {} {})",
-                    get("a"),
-                    match n.kind {
-                        Kind::Nand => "&",
-                        Kind::Nor => "|",
-                        _ => "^",
-                    },
-                    get("b")
-                ),
-                Kind::Mux => format!(
-                    "{} == 2'd0 ? {} : ({} == 2'd1 ? {} : {})",
-                    get("sel"),
-                    get("d0"),
-                    get("sel"),
-                    get("d1"),
-                    get("d2")
-                ),
-                _ => format!(
-                    "{} {} {}",
-                    get("a"),
-                    match n.kind {
-                        Kind::Add => "+",
-                        Kind::Sub => "-",
-                        Kind::And => "&",
-                        Kind::Or => "|",
-                        _ => "^",
-                    },
-                    get("b")
-                ),
-            };
-            rtl += &format!("  assign {} = {};\n", signal(&id), expr);
+            let instance_clocked =
+                matches!(&n.config, NodeConfig::Module { definition, .. } if clocked[definition]);
+            rtl += &Self::rtl_statement(n, &n.kind, &signal(&id), instance_clocked, get)?;
         }
         rtl += "endmodule\n";
         Ok(rtl)
+    }
+    pub(crate) fn rtl_statement(
+        n: &Node,
+        kind: &Kind,
+        net: &str,
+        instance_clocked: bool,
+        get: impl Fn(&str) -> String,
+    ) -> Result<String, String> {
+        if let NodeConfig::Module {
+            definition,
+            inputs,
+            outputs,
+        } = &n.config
+        {
+            let mut ports: Vec<_> = inputs
+                .iter()
+                .map(|port| format!(".n_{}({})", port.name, get(&port.name)))
+                .chain(outputs.iter().map(|port| {
+                    format!(".n_{}({})", port.name, module_output_signal(n, &port.name))
+                }))
+                .collect();
+            if instance_clocked {
+                ports.extend([".las_clk(las_clk)".into(), ".las_reset(las_reset)".into()]);
+            }
+            return Ok(format!(
+                "  las_def_{definition} inst_{} ({});\n",
+                n.name,
+                ports.join(", ")
+            ));
+        }
+        if *kind == Kind::Register {
+            return Ok(format!(
+                "  always @(posedge las_clk) {} <= las_reset ? {}'d0 : {};\n",
+                net,
+                n.width,
+                get("d")
+            ));
+        }
+        let expr = match kind {
+            Kind::Constant => match &n.config {
+                NodeConfig::Constant { value } => {
+                    format!("{}'h{:X}", n.width, n.parse_value(value)?)
+                }
+                _ => unreachable!(),
+            },
+            Kind::Slice => match n.config {
+                NodeConfig::Slice { lsb, .. } => {
+                    format!("{}[{}:{}]", get("a"), lsb + n.width - 1, lsb)
+                }
+                _ => unreachable!(),
+            },
+            Kind::Concat => format!("{{{}, {}}}", get("hi"), get("lo")),
+            Kind::ZeroExtend | Kind::SignExtend => match n.config {
+                NodeConfig::ZeroExtend { input_width } | NodeConfig::SignExtend { input_width } => {
+                    let padding = n.width - input_width;
+                    if padding == 0 {
+                        get("a")
+                    } else {
+                        let fill = if n.kind == Kind::SignExtend {
+                            format!("{}[{}]", get("a"), input_width - 1)
+                        } else {
+                            "1'b0".into()
+                        };
+                        format!("{{{{{padding}{{{fill}}}}}, {}}}", get("a"))
+                    }
+                }
+                _ => unreachable!(),
+            },
+            Kind::Output => get("a"),
+            Kind::Not => format!("~{}", get("a")),
+            Kind::Nand | Kind::Nor | Kind::Xnor => format!(
+                "~({} {} {})",
+                get("a"),
+                match kind {
+                    Kind::Nand => "&",
+                    Kind::Nor => "|",
+                    _ => "^",
+                },
+                get("b")
+            ),
+            Kind::Mux => format!(
+                "{} == 2'd0 ? {} : ({} == 2'd1 ? {} : {})",
+                get("sel"),
+                get("d0"),
+                get("sel"),
+                get("d1"),
+                get("d2")
+            ),
+            _ => format!(
+                "{} {} {}",
+                get("a"),
+                match kind {
+                    Kind::Add => "+",
+                    Kind::Sub => "-",
+                    Kind::And => "&",
+                    Kind::Or => "|",
+                    _ => "^",
+                },
+                get("b")
+            ),
+        };
+        Ok(format!("  assign {} = {};\n", net, expr))
     }
 }
 pub fn mask(width: u8) -> u64 {

@@ -7,11 +7,29 @@ export type CycleSample = {
   outputs: Record<string, string>;
   registers: Record<string, string>;
 };
+export type FaninMode = "structural" | "selected";
+export type TracePoint = {
+  node: string;
+  index: number;
+  pre: boolean;
+  via?: string | null;
+};
+type TraceScope = {
+  definition: string | null;
+  display_path: string;
+  edges: string[];
+  values: Record<string, string>;
+  masks: Record<string, string>;
+};
+export type FaninHighlight = TracePoint & {
+  scopes: Record<string, TraceScope>;
+};
 export type Simulation = {
   id: string;
   revision: number;
   selected: number;
   radix: 10 | 16;
+  fanin_mode: FaninMode;
   testbench_version: number | null;
   external?: {
     engine: "icarus" | "verilator";
@@ -46,6 +64,7 @@ export type Simulation = {
     signed?: boolean;
   }[];
   annotation: {
+    highlight?: FaninHighlight;
     revision: number;
     values: Record<string, string>;
     register_d: Record<string, string>;

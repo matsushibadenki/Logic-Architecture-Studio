@@ -753,3 +753,28 @@ On 2026-11-28, two macOS release binaries ran the same in-process Rust driver, f
 | Run 24 saved stimuli with expectations and retain all node samples | 5,649.7 ms | 197.1 ms |
 
 The fixture has one 1-bit input (`n0`), 1,998 NOT gates and one output. Gate `i` reads node `max(0, i − 40)`. The output reads the last gate. The input alternates between 0 and 1 and the expected output equals the input. Both binaries passed all 24 expectations and produced matching hashes for the Verilog text, serialized layout and full simulation samples. These timings cover CPU-side circuit operations. Display presentation and durable filesystem writes are measured separately.
+
+## Independent combinational verification vectors
+
+On 2026-12-01, the macOS M4 release benchmark exercised the same public
+`verify` entry point used by the editor and candidate comparisons. The
+baseline binary was built from the working tree immediately before this
+change. Each measurement includes circuit validation, planning, signal
+parsing, evaluation and report construction. Each cell is the median of
+five runs after one warmup. Both binaries passed all 320 vectors in each
+fixture. The second comparison reversed binary execution order.
+
+| Fixture | Before, first comparison | After, first comparison | Before, second comparison | After, second comparison |
+|---|---:|---:|---:|---:|
+| Standard 32-bit ALU, 8 nodes | 0.625 ms | 0.242 ms | 0.380 ms | 0.136 ms |
+| 1-bit chain, 2,000 nodes | 198.426 ms | 4.482 ms | 147.388 ms | 4.069 ms |
+
+The chain contains one alternating input, 1,998 NOT gates and one output.
+The ALU uses the built-in seeded verification vectors. Reproduce these
+fixtures with `cargo run --offline --release -p design-core --example vector_benchmark`.
+
+For 64 or more independent vectors, the evaluator resolves input ports to
+word offsets once, then each word holds the same signal bit across up to
+64 vectors. The input and output name maps are reused across the run.
+Smaller verification requests use the scalar evaluator. Saved waveform
+stimuli and clocked simulation continue to evaluate samples in order.

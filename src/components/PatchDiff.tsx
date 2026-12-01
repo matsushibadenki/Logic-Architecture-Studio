@@ -1,10 +1,7 @@
 import type { translation } from "../i18n";
 
-type EntityChange = {
-  id: string;
-  before: Record<string, unknown> | null;
-  after: Record<string, unknown> | null;
-};
+import { summarizeNodeChanges, type EntityChange } from "./patchIntent";
+
 export type PatchPreview = {
   revision: number;
   label: string;
@@ -14,6 +11,7 @@ export type PatchPreview = {
   document_name?: { before: string; after: string } | null;
   modules?: {
     name: string;
+    instances?: number;
     status: "added" | "modified" | "removed";
     nodes: EntityChange[];
     edges: EntityChange[];
@@ -37,6 +35,14 @@ export function PatchDiff({
       { name: `${module.name} · ${t("mcpDiffWires")}`, entries: module.edges },
     ]),
   ];
+  const intent = [
+    { module: null, changes: summarizeNodeChanges(preview.nodes) },
+    ...(preview.modules ?? [])
+      .filter((module) => module.status === "modified")
+      .map((module) => ({ module: module.name, changes: summarizeNodeChanges(module.nodes) })),
+  ].filter(({ changes }) => changes.length > 0);
+  const signalType = ({ width, signed }: { width: number; signed: boolean }) =>
+    `${width} bit · ${t(signed ? "diffIntentSigned" : "diffIntentUnsigned")}`;
   const revision = (value: number) => `r${String(value).padStart(3, "0")}`;
   const display = (value: unknown) =>
     value === undefined
@@ -53,6 +59,27 @@ export function PatchDiff({
           : `${revision(preview.from_revision)} → ${revision(preview.revision)}`}
       </h3>
       <p>{preview.label}</p>
+      {intent.length > 0 && (
+        <section aria-label={t("diffIntentHeading")}>
+          <h4>{t("diffIntentHeading")}</h4>
+          {intent.map(({ module, changes }) => (
+            <ul className="patch-intent" key={module === null ? "root" : `module:${module}`}>
+              {changes.map(({ change, nodes }) => (
+                <li key={JSON.stringify(change)}>
+                  {module && <code>{module} · </code>}
+                  <strong>{t(change.field === "type" ? "diffIntentType" : "diffIntentKind")}</strong>{" "}
+                  <code>
+                    {change.field === "type" ? signalType(change.before) : change.before.toUpperCase()}
+                    {" → "}
+                    {change.field === "type" ? signalType(change.after) : change.after.toUpperCase()}
+                  </code>
+                  <div>{nodes.map(({ name }) => name).join(", ")}</div>
+                </li>
+              ))}
+            </ul>
+          ))}
+        </section>
+      )}
       {preview.document_name && (
         <p>
           <del>{preview.document_name.before}</del> →{" "}
@@ -69,6 +96,7 @@ export function PatchDiff({
                 ? "mcpDiffRemoved"
                 : "mcpDiffChanged",
           )}
+          {module.instances !== undefined && ` · ${t("affectedInstances")} ${module.instances}`}
         </p>
       ))}
       {!preview.document_name &&

@@ -3,7 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type { translation } from "../i18n";
 import { native, rpc, refresh, useStudio } from "../store";
 import { PatchDiff, type PatchPreview } from "./PatchDiff";
-import type { Operation } from "../types";
+import {
+  GeneratedRegression,
+  type RegressionSearch,
+} from "./GeneratedRegression";
+import type { Operation, Stimulus } from "../types";
 import { Hint } from "./ui";
 
 type Provider = "open_ai" | "gemini" | "local";
@@ -35,6 +39,20 @@ type Comparison = {
   testbench_version: number;
   baseline: CheckResult;
   candidate: CheckResult;
+  generated_regression: RegressionSearch | null;
+  output_impact: {
+    cycles: number;
+    signals: number;
+    changes: {
+      signal: string;
+      first_cycle: number;
+      before: string | null;
+      after: string | null;
+      changed_cycles: number;
+      without_expectation: number;
+      suggested_expectation: { cycle: number; expected: string } | null;
+    }[];
+  } | null;
 };
 
 type Exploration = {
@@ -70,10 +88,9 @@ export default function ModelPreferences({
   const [applying, setApplying] = useState(false);
   const [checking, setChecking] = useState(false);
   const [comparison, setComparison] = useState<Comparison>();
-  const stale =
-    proposal &&
-    (revision !== proposal.patch.expected_revision ||
-      (exploration && comparison?.testbench_version !== bench?.version));
+  const staleDesign = proposal && revision !== proposal.patch.expected_revision;
+  const staleStimuli =
+    comparison && comparison.testbench_version !== bench?.version;
 
   const currentComparison =
     comparison?.revision === revision &&
@@ -85,14 +102,61 @@ export default function ModelPreferences({
     if (!proposal || !bench) return;
     setChecking(true);
     setError("");
-    setComparison(undefined);
     try {
-      setComparison(
-        await rpc<Comparison>("design.check_proposal", {
-          patch: proposal.patch,
-          expected_version: bench.version,
-        }),
+      const checked = await rpc<Comparison>("design.check_proposal", {
+        patch: proposal.patch,
+        expected_version: bench.version,
+      });
+      setComparison(checked);
+      setExploration(
+        (previous) =>
+          previous && {
+            ...previous,
+            candidates: previous.candidates.map((candidate) =>
+              candidate.patch === proposal.patch
+                ? { ...candidate, comparison: checked }
+                : candidate,
+            ),
+          },
       );
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function saveExpectation(
+    signal: string,
+    cycle: number,
+    expected: string,
+  ) {
+    if (
+      !currentComparison ||
+      !bench ||
+      !bench.rows[cycle] ||
+      Object.hasOwn(bench.rows[cycle].expected, signal)
+    )
+      return;
+    const rows = bench.rows.map((row, index) =>
+      index === cycle
+        ? { ...row, expected: { ...row.expected, [signal]: expected } }
+        : row,
+    );
+    await saveRows(rows);
+  }
+
+  async function saveRows(rows: Stimulus[]) {
+    if (!currentComparison) return;
+    setChecking(true);
+    setError("");
+    try {
+      await rpc("testbench.set", {
+        expected_revision: currentComparison.revision,
+        expected_version: currentComparison.testbench_version,
+        rows,
+      });
+      await refresh();
     } catch (failure) {
       setError(String(failure));
     } finally {
@@ -260,8 +324,8 @@ export default function ModelPreferences({
               return (
                 <button
                   key={index}
-                  aria-pressed={proposal === candidate}
-                  disabled={applying}
+                  aria-pressed={proposal?.patch === candidate.patch}
+                  disabled={applying || checking}
                   onClick={() => {
                     setProposal(candidate);
                     setComparison(candidate.comparison);
@@ -284,11 +348,19 @@ export default function ModelPreferences({
         {proposal && (
           <div className="model-preview">
             <PatchDiff preview={proposal.preview} t={t} />
-            {stale && <p role="status">{t("modelStale")}</p>}
+            {staleDesign ? (
+              <p role="status">{t("modelStale")}</p>
+            ) : (
+              staleStimuli && <p role="status">{t("modelStaleStimuli")}</p>
+            )}
             <button
               type="button"
               disabled={
-                checking || applying || stale || !hasAssertions || !!exploration
+                checking ||
+                applying ||
+                staleDesign ||
+                !hasAssertions ||
+                (!!exploration && !staleStimuli)
               }
               onClick={() => void checkProposal()}
             >
@@ -333,6 +405,67 @@ export default function ModelPreferences({
                     </section>
                   );
                 })}
+                {currentComparison.output_impact && (
+                  <section className="model-impact">
+                    <h3>{t("modelOutputImpact")}</h3>
+                    <p>
+                      {t("modelChangedOutputs")} ·{" "}
+                      {currentComparison.output_impact.changes.length}/
+                      {currentComparison.output_impact.signals}
+                      {" · "}
+                      {t("modelCyclesCompared")}{" "}
+                      {currentComparison.output_impact.cycles}
+                    </p>
+                    <ul>
+                      {currentComparison.output_impact.changes.map((change) => (
+                        <li key={change.signal}>
+                          <strong>{change.signal}</strong>
+                          <span>
+                            {t("modelFirstChange")} {change.first_cycle + 1}
+                            {" · "}
+                            <code>
+                              {change.before ?? "—"} → {change.after ?? "—"}
+                            </code>
+                          </span>
+                          <span>
+                            {t("modelChangedCycles")} {change.changed_cycles}
+                            {" · "}
+                            {t("modelWithoutExpectation")}{" "}
+                            {change.without_expectation}
+                          </span>
+                          {change.suggested_expectation && (
+                            <button
+                              type="button"
+                              disabled={checking || applying || busy}
+                              onClick={() => {
+                                const sample = change.suggested_expectation;
+                                if (sample)
+                                  void saveExpectation(
+                                    change.signal,
+                                    sample.cycle,
+                                    sample.expected,
+                                  );
+                              }}
+                            >
+                              {t("modelAddBaselineExpectation")} ·{" "}
+                              {t("modelCycle")}{" "}
+                              {change.suggested_expectation.cycle + 1} ·{" "}
+                              {change.suggested_expectation.expected}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+                {currentComparison.generated_regression && bench && (
+                  <GeneratedRegression
+                    search={currentComparison.generated_regression}
+                    t={t}
+                    disabled={checking || applying || busy}
+                    append={(rows) => void saveRows([...bench.rows, ...rows])}
+                  />
+                )}
               </div>
             )}
             <button
@@ -341,14 +474,15 @@ export default function ModelPreferences({
                 busy ||
                 applying ||
                 checking ||
-                stale ||
+                staleDesign ||
+                staleStimuli ||
                 !proposal.patch.operations.length
               }
               onClick={async () => {
                 setApplying(true);
                 setError("");
                 try {
-                  if (exploration && comparison) {
+                  if (comparison) {
                     await rpc("view.command", {
                       method: "design.apply_patch",
                       args: proposal.patch,

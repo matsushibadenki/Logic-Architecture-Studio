@@ -179,6 +179,7 @@ impl Service {
             if ![
                 "module.import_snippet",
                 "module.group",
+                "rtl.apply_import",
                 "module.edit",
                 "module.instantiate",
                 "module.explode",
@@ -309,8 +310,21 @@ impl Service {
             let journal = self.sync.lock().map_err(|e| e.to_string())?;
             let epoch = &journal.epoch;
             let cursor = journal.cursor();
+            // Canvas annotations have their own cursor; selecting a trace never advances design history.
+            let reply = |mut response: Value| -> Result<Value, String> {
+                if req.args["scope"] == "native_delta" && req.args.get("annotation_cursor").is_some() {
+                    let session = self.simulation.lock().map_err(|e| e.to_string())?;
+                    let stamp = format!("{epoch}:{}", session.version());
+                    if req.args["annotation_cursor"].as_str() != Some(&stamp) {
+                        response["annotation_cursor"] = json!(stamp);
+                        response["annotation_revision"] = json!(state.revision);
+                        response["annotation"] = session.native_annotation(state.revision);
+                    }
+                }
+                Ok(response)
+            };
             if req.args["cursor"].as_str() == Some(&cursor) {
-                return Ok(json!({"cursor":cursor,"changed":false}));
+                return reply(json!({"cursor":cursor,"changed":false}));
             }
             if req.args["scope"] == "web" || req.args["scope"] == "native_delta" {
                 if let Some(mut deltas) = req.args["cursor"].as_str().and_then(|c| journal.since(c))
@@ -318,7 +332,7 @@ impl Service {
                     if req.args["scope"] == "native_delta" {
                         deltas = deltas.iter().map(native_sync::filter).collect();
                     }
-                    return Ok(
+                    return reply(
                         json!({"cursor":cursor,"base":req.args["cursor"],"changed":true,"kind":"delta","deltas":deltas}),
                     );
                 }
@@ -343,7 +357,7 @@ impl Service {
             } else {
                 state.snapshot()
             };
-            return Ok(
+            return reply(
                 json!({"cursor":cursor,"changed":true,"kind":"snapshot","snapshot":snapshot}),
             );
         }
@@ -373,6 +387,7 @@ impl Service {
             "testbench.export_csv",
             "design.get_ir",
             "rtl.generate",
+            "rtl.preview_import",
             "simulation.evaluate",
             "simulation.cycles",
             "design.propose_patch",
@@ -634,6 +649,22 @@ mod tests {
                 .unwrap()["changed"],
             false
         );
+        let native = service.execute(request("project.sync", json!({
+            "scope":"native_delta","cursor":delta["cursor"],"annotation_cursor":null
+        }))).unwrap();
+        assert_eq!(native["changed"], false);
+        assert_eq!(native["annotation"]["values"]["result"], "7");
+        service.execute(request("simulation.highlight_fanin", json!({
+            "expected_revision":0,"cursor_index":1,"node":"add","index":1,"trace_id":trace["session"]["id"]
+        }))).unwrap();
+        let poll = |stamp: &Value| service.execute(request("project.sync",json!({
+            "scope":"native_delta","cursor":native["cursor"],"annotation_cursor":stamp
+        }))).unwrap();
+        let marked = poll(&native["annotation_cursor"]);
+        assert_eq!(marked["changed"], false);
+        assert_eq!(marked["annotation"]["fanin"]["edges"], json!(["a_add","b_add"]));
+        assert_eq!(marked["annotation"]["fanin"]["masks"]["add"], "0x4");
+        assert!(poll(&marked["annotation_cursor"]).get("annotation").is_none());
         let selected=service.execute(request("simulation.select",json!({"expected_revision":0,"trace_id":trace["session"]["id"],"index":0,"radix":16}))).unwrap();
         assert_eq!(
             selected["session"]["annotation"]["values"]["result"],

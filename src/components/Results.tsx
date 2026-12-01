@@ -1,3 +1,4 @@
+import { RtlImport } from "./RtlImport";
 import { EdaJobStatus, useEdaJob } from "./EdaJob";
 import { useEffect, useId, useState } from "react";
 import {
@@ -304,6 +305,7 @@ export function Results({
       {tab === "tools" ? (
         <div className="tool-list">
           <EdaJobStatus state={job} locale={snapshot.locale} />
+          <RtlImport key={snapshot.revision} revision={snapshot.revision} t={t} />
           {tools.map((tool) => (
             <div key={tool.name}>
               <span

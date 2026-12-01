@@ -1,6 +1,16 @@
 //! A validated, borrowed circuit plan. All samples of one run use the same topology.
+mod packed;
 use crate::{mask, CycleInput, CycleSample, Document, Edge, Kind, Node, NodeConfig};
 use std::collections::BTreeMap;
+
+/// The three-input MUX routes both remaining two-bit selector codes to d2.
+pub fn mux_data_port(selector: u64) -> &'static str {
+    match selector {
+        0 => "d0",
+        1 => "d1",
+        _ => "d2",
+    }
+}
 
 pub(crate) struct EvaluationPlan<'a> {
     document: &'a Document,
@@ -26,6 +36,10 @@ impl<'a> EvaluationPlan<'a> {
     pub(crate) fn combinational(document: &'a Document) -> Result<Self, String> {
         document.require_combinational()?;
         Self::new(document)
+    }
+
+    pub(crate) fn packed(&self) -> packed::PackedPlan<'a> {
+        packed::PackedPlan::new(self)
     }
 
     pub(crate) fn outputs(
@@ -108,11 +122,7 @@ impl<'a> EvaluationPlan<'a> {
                 Kind::Or => get("a") | get("b"),
                 Kind::Xor => get("a") ^ get("b"),
                 Kind::Not => !get("a"),
-                Kind::Mux => match get("sel") {
-                    0 => get("d0"),
-                    1 => get("d1"),
-                    _ => get("d2"),
-                },
+                Kind::Mux => get(mux_data_port(get("sel"))),
             };
             values.insert(id.clone(), value & mask(n.width));
         }
@@ -162,6 +172,24 @@ impl Document {
             .map(|n| (n.name.clone(), n.decimal(values[&n.id])))
             .collect()
     }
+    /// Evaluate the combinational logic immediately before a sampled clock edge.
+    pub fn pre_edge_values(
+        &self,
+        cycle: &CycleInput,
+        previous: Option<&CycleSample>,
+    ) -> Result<BTreeMap<String, u64>, String> {
+        let inputs = self.parse_signals(&cycle.inputs, Kind::Input)?;
+        let mut registers = BTreeMap::new();
+        for node in self.nodes.iter().filter(|n| n.kind == Kind::Register) {
+            let bits = match previous {
+                Some(sample) => *sample.values.get(&node.id).ok_or("Missing register sample")?,
+                None => 0,
+            };
+            registers.insert(node.id.clone(), bits);
+        }
+        EvaluationPlan::new(self)?.values(&inputs, &registers)
+    }
+
     pub fn simulate_cycles(&self, cycles: &[CycleInput]) -> Result<Vec<CycleSample>, String> {
         if self.has_modules() {
             return self.flatten()?.simulate_cycles(cycles);

@@ -29,6 +29,7 @@ pub struct NodeLabels {
     pub symbol: String,
     pub caption: LabelText,
     pub state: Option<String>,
+    pub changed_bits: Option<String>,
     pub next_state: Option<String>,
     pub signal_width: u8,
     pub title: LabelText,

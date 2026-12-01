@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { action, rpc } from "../store";
 import { translation } from "../i18n";
+import { RtlImport } from "./RtlImport";
 import type { Snapshot } from "../types";
 import { Hint, IconButton } from "./ui";
 export function download(source: string, name: string) {
@@ -68,6 +69,7 @@ export function RtlView({ snapshot }: { snapshot: Snapshot }) {
           onClick={() => download(source, `${snapshot.document.name}.v`)}
         />
       </div>
+      {source && <RtlImport key={snapshot.revision} revision={snapshot.revision} t={t} />}
       {error ? (
         <div className="empty">
           <Info size={24} />

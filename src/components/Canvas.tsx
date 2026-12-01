@@ -3,7 +3,7 @@ import { useRoutes } from "../routes";
 import { GateSymbol, isGate } from "./GateSymbol";
 import { nodeColor } from "../appearance";
 import type { CSSProperties } from "react";
-import { useRef, useState, useLayoutEffect } from "react";
+import { useMemo, useRef, useState, useLayoutEffect } from "react";
 import {
   MousePointer2,
   Waypoints,
@@ -49,10 +49,17 @@ export function CircuitCanvas({
   openModule?: (definition: string) => void;
 }) {
   const trace = useSimulation();
-  const annotation =
-    !definition && trace?.revision === snapshot.revision
-      ? trace.annotation
-      : null;
+  const sample = trace?.revision === snapshot.revision ? trace.annotation : null;
+  const highlight = sample?.highlight;
+  const [instance, setInstance] = useState("");
+  const scopes = useMemo(() => Object.entries(highlight?.scopes ?? {})
+    .filter(([, scope]) => scope.definition === definition), [highlight, definition]);
+  const path = definition ? instance : "";
+  const marks = highlight?.scopes[path];
+  const scope = marks?.definition === (definition ?? null) ? marks : undefined;
+  const tracedEdges = useMemo(() => new Set(scope?.edges), [scope]);
+  const values = highlight ? scope?.values : !definition ? sample?.values : undefined;
+  const registerD = !definition && !highlight ? sample?.register_d : undefined;
   const t = translation(snapshot.locale),
     svg = useRef<SVGSVGElement>(null);
   const [mode, setMode] = useState<"select" | "connect">("select");
@@ -128,7 +135,7 @@ export function CircuitCanvas({
   function labelY(n: Node, index: number, output = false) {
     const anchor = portY(n, index, output),
       center = nodeHeight(n) / 2;
-    const top = !annotation
+    const top = !values
       ? anchor - 15
       : anchor <= center
         ? Math.min(anchor - 15, center - 43)
@@ -298,6 +305,13 @@ export function CircuitCanvas({
           icon={ZoomIn}
           onClick={() => zoom(1 / 1.2)}
         />
+        {definition && scopes.length > 0 && (
+          <select className="fanin-instance" aria-label={t("faninInstance")} title={t("faninInstance")}
+            value={scope ? path : ""} onChange={event => setInstance(event.target.value)}>
+            <option value="">{t("faninInstance")}</option>
+            {scopes.map(([key, marks]) => <option key={key} value={key}>{marks.display_path}</option>)}
+          </select>
+        )}
         <span className="toolbar-spacer" />
         <Hint text={t("multiSelectHint")} />
         <Hint text={t("connectHint")} />
@@ -306,6 +320,9 @@ export function CircuitCanvas({
         <span>{snapshot.document.name}</span>
         <span>/</span>
         <strong>{t("architecture")}</strong>
+        {highlight && (!definition || scope) && <span>
+          {t("sample")} {highlight.index + 1}{highlight.pre && ` · ${t("faninPre")}`}
+        </span>}
         <span className="canvas-count">
           {nodes.length} {t("nodes")}
         </span>
@@ -456,6 +473,7 @@ export function CircuitCanvas({
                   "--wire-width": `${wireStroke}px`,
                 } as CSSProperties
               }
+              data-fanin={highlight && (!definition || scope) ? (tracedEdges.has(e.id) ? "traced" : "outside") : undefined}
               className={`wire tone-${tone(a.kind)} ${selection.includes(e.from) || selection.includes(e.to) ? "highlighted" : ""}`}
             >
               {route.blocked && (
@@ -493,8 +511,8 @@ export function CircuitCanvas({
                   y={a.y + portY(a, outputIndex, true) - 12}
                 >
                   {out && out[1] > 1 ? `/${out[1]}` : ""}
-                  {annotation?.values[a.id] != null
-                    ? ` · ${annotation.values[a.id]}`
+                  {values?.[a.id] != null && (!highlight || tracedEdges.has(e.id))
+                    ? ` · ${values[a.id]}`
                     : ""}
                 </text>
               )}
@@ -653,8 +671,10 @@ export function CircuitCanvas({
                   </title>
                 </g>
               ) : null}
-              <text className="node-caption" x="12" y={h - 14}>
-                {caption(n, snapshot.locale)}
+              <text className={scope?.masks[n.id] && !tiny ? "node-delta-mask" : "node-caption"}
+                style={scope?.masks[n.id] && !tiny ? {fontSize: Math.min(22, Math.max(16, 12 / safeScale))} : undefined}
+                x="12" y={h - 14}>
+                {scope?.masks[n.id] ? `Δ ${scope.masks[n.id]}` : caption(n, snapshot.locale)}
               </text>
               <text
                 className="node-bit-badge"
@@ -674,20 +694,20 @@ export function CircuitCanvas({
                   zoom={safeScale}
                 />
               )}
-              {annotation?.values[n.id] != null && (
+              {values?.[n.id] != null && (
                 <>
                   <text
                     className="node-live-value"
                     x={14}
                     y={h / 2 + (gate ? 88 : 10)}
-                    fontSize={annotation.values[n.id].length > 12 ? 12 : 20}
+                    fontSize={values[n.id].length > 12 ? 12 : 20}
                   >
                     {n.kind === "register" ? "Q = " : ""}
-                    {annotation.values[n.id]}
+                    {values[n.id]}
                   </text>
-                  {annotation.register_d[n.id] != null && (
+                  {registerD?.[n.id] != null && (
                     <text className="node-live-d" x={14} y={h / 2 + 29}>
-                      D = {annotation.register_d[n.id]}
+                      D = {registerD[n.id]}
                     </text>
                   )}
                 </>

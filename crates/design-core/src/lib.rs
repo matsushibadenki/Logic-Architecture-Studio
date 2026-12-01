@@ -1,4 +1,7 @@
+mod rtl_import;
+mod hdl_names;
 mod evaluation;
+pub use evaluation::mux_data_port;
 mod preferences;
 pub mod testbench;
 mod topology;
@@ -260,6 +263,13 @@ fn revision(v: &Value) -> Result<u64, String> {
         .ok_or("expected_revision is required".into())
 }
 pub fn apply(document: &Document, operations: &[Operation]) -> Result<Document, String> {
+    let next = apply_operations(document, operations)?;
+    next.validate(false)?;
+    Ok(next)
+}
+
+// Hierarchical HDL imports validate the assembled document after all scopes are edited.
+fn apply_operations(document: &Document, operations: &[Operation]) -> Result<Document, String> {
     if operations.is_empty() || operations.len() > 512 {
         return Err("Patch needs 1–512 operations".into());
     }
@@ -318,7 +328,6 @@ pub fn apply(document: &Document, operations: &[Operation]) -> Result<Document, 
             }
         }
     }
-    next.validate(false)?;
     Ok(next)
 }
 impl Patch {
@@ -897,6 +906,18 @@ impl Workspace {
                 }
                 Ok(json!({"source":self.testbench.export_csv(&self.document)?}))
             }
+            "rtl.apply_import" => {
+                self.check_revision(revision(&args)?)?;
+                let document = rtl_import::resolve(self, &args)?;
+                if document != *self.document {
+                    self.commit(document, "HDL sync".into(), actor);
+                }
+                Ok(self.reply(compact))
+            }
+            "rtl.preview_import" => {
+                self.check_revision(revision(&args)?)?;
+                rtl_import::preview_request(self, &args)
+            }
             "rtl.generate" => Ok(
                 json!({"revision":self.revision,"language":"Verilog-2005","source":self.document.rtl()?}),
             ),
@@ -1027,8 +1048,13 @@ impl Workspace {
                 } else {
                     parse(args["vectors"].clone())?
                 };
-                for c in &mut exp.candidates {
-                    c.report = Some(verify(&c.document, exp.base_revision, &vectors)?);
+                let reports = exp
+                    .candidates
+                    .iter()
+                    .map(|candidate| verify(&candidate.document, exp.base_revision, &vectors))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (candidate, report) in exp.candidates.iter_mut().zip(reports) {
+                    candidate.report = Some(report);
                 }
                 Ok(json!(exp))
             }
@@ -1161,26 +1187,40 @@ pub fn verify(doc: &Document, rev: u64, vectors: &[TestVector]) -> Result<TestRe
     if vectors.is_empty() || vectors.len() > 4096 {
         return Err("Use 1–4096 test vectors".into());
     }
-    let outputs: Vec<_> = doc
-        .nodes
-        .iter()
-        .filter(|n| n.kind == Kind::Output)
-        .map(|n| n.name.clone())
-        .collect();
+    let inputs = doc.signal_ports(Kind::Input);
+    let outputs = doc.signal_ports(Kind::Output);
+    let mut packed = (vectors.len() >= 64).then(|| plan.packed());
     let mut failures = vec![];
     let mut passed = 0;
-    for (i, v) in vectors.iter().enumerate() {
-        if v.expected.len() != outputs.len() || !outputs.iter().all(|k| v.expected.contains_key(k))
-        {
-            return Err("Every output needs an expected value".into());
+    for (batch, chunk) in vectors.chunks(64).enumerate() {
+        let mut parsed = Vec::with_capacity(chunk.len());
+        let mut expectations = Vec::with_capacity(chunk.len());
+        for vector in chunk {
+            if vector
+                .expected
+                .keys()
+                .map(String::as_str)
+                .ne(outputs.keys().copied())
+            {
+                return Err("Every output needs an expected value".into());
+            }
+            parsed.push(model::parse_port_values(&inputs, &vector.inputs)?);
+            expectations.push(model::parse_port_values(&outputs, &vector.expected)?);
         }
-        let inputs = doc.parse_signals(&v.inputs, Kind::Input)?;
-        let expected = doc.parse_signals(&v.expected, Kind::Output)?;
-        let actual = plan.outputs(&inputs)?;
-        if actual == expected {
-            passed += 1;
-        } else if failures.len() < 20 {
-            failures.push(format!("Vector {i}: expected {expected:?}, got {actual:?}"));
+        let actual = match &mut packed {
+            Some(plan) => plan.outputs(&parsed)?,
+            None => parsed
+                .iter()
+                .map(|values| plan.outputs(values))
+                .collect::<Result<_, _>>()?,
+        };
+        for (lane, (expected, actual)) in expectations.iter().zip(&actual).enumerate() {
+            if actual == expected {
+                passed += 1;
+            } else if failures.len() < 20 {
+                let i = batch * 64 + lane;
+                failures.push(format!("Vector {i}: expected {expected:?}, got {actual:?}"));
+            }
         }
     }
     Ok(TestReport {

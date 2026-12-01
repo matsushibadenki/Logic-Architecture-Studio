@@ -156,6 +156,7 @@ struct PreviewRoutes {
 
 /// Retained geometry. Small committed edits update bounded BVH overlays.
 pub struct SceneIndex {
+    fanin_edges: Option<HashSet<Id>>,
     nodes: BTreeMap<Id, RenderNode>,
     edges: BTreeMap<Id, RenderEdge>,
     node_index: SpatialIndex,
@@ -323,6 +324,11 @@ fn push_curve(scene: &mut Scene, points: [[f32; 2]; 4], zoom: f32, color: [f32; 
     });
 }
 impl SceneIndex {
+    /// Ephemeral diagnostic overlay. Geometry is reused wherever the color stays unchanged.
+    pub fn set_fanin_edges(&mut self, edges: Option<HashSet<Id>>) {
+        self.fanin_edges = edges;
+    }
+
     fn routes(
         nodes: &BTreeMap<Id, RenderNode>,
         edges: &BTreeMap<Id, RenderEdge>,
@@ -413,6 +419,7 @@ impl SceneIndex {
         }
 
         let mut index = Self {
+            fanin_edges: None,
             nodes,
             edges,
             incident,
@@ -829,7 +836,13 @@ impl SceneIndex {
                         .map(crate::ThemeColor::new)
                         .unwrap_or_else(|| palette.tone(labels.tone))
                 });
-            let color = color.linear();
+            let traced = self.fanin_edges.as_ref().map(|edges| edges.contains(&id));
+            let color = match traced {
+                Some(true) => palette.amber,
+                Some(false) => palette.border,
+                None => color,
+            }
+            .linear();
             if let Some(cached) = edge_cache.get(&id).filter(|c| {
                 c.points == *points
                     && c.bridges == *bridges
@@ -892,7 +905,10 @@ impl SceneIndex {
                             .quads
                             .push(Quad::line([x - 4.0, y + 5.0], [x + 4.0, y - 5.0], color));
                     }
-                    let mut text = match signal.and_then(|l| l.state.as_ref()) {
+                    let mut text = match signal
+                        .filter(|_| traced != Some(false))
+                        .and_then(|l| l.state.as_ref())
+                    {
                         Some(value) if width > 1 => format!("/{width} · {value}"),
                         Some(value) => value.clone(),
                         None if width > 1 => format!("/{width}"),
@@ -1352,8 +1368,22 @@ impl SceneIndex {
                     after_quad,
                 });
                 let caption = labels
-                    .map(|l| label_text(Some(&l.caption), "", locale))
+                    .map(|l| {
+                        l.changed_bits.as_ref().map_or_else(
+                            || label_text(Some(&l.caption), "", locale),
+                            |mask| format!("Δ {mask}"),
+                        )
+                    })
                     .unwrap_or_default();
+                let mask = labels.is_some_and(|l| l.changed_bits.is_some());
+                let caption_font = if mask {
+                    let available = (rect.width - 56.).max(1.);
+                    (12. / viewport.zoom)
+                        .clamp(16., 22.)
+                        .min(available / (caption.len() as f32 * 0.65))
+                } else {
+                    detail_font
+                };
                 let rows = node.inputs.max(node.outputs);
                 let bottom_port = rect.height * rows as f32 / (rows + 1) as f32;
                 if rect.height >= 90.0
@@ -1364,15 +1394,15 @@ impl SceneIndex {
                         text: caption,
                         rect: Rect {
                             x: rect.x + 12.0,
-                            y: rect.y + rect.height - detail_font * 1.3 - 5.0,
+                            y: rect.y + rect.height - caption_font * 1.3 - 5.0,
                             width: rect.width - 24.0,
-                            height: detail_font * 1.3,
+                            height: caption_font * 1.3,
                         },
-                        font_size: detail_font,
+                        font_size: caption_font,
                         right_aligned: false,
                         centered: false,
-                        bold: false,
-                        color: palette.text.linear(),
+                        bold: mask,
+                        color: if mask { palette.amber } else { palette.text }.linear(),
                         after_quad,
                     });
                 }

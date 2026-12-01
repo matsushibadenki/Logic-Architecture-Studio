@@ -35,6 +35,8 @@ async fn command(
             | "design.get_ir"
             | "design.check_proposal"
             | "simulation.state"
+            | "rtl.preview_import"
+            | "simulation.fanin"
             | "view.routes"
             | "job.status"
             | "synthesis.netlist"
@@ -47,7 +49,6 @@ async fn command(
     {
         args["scope"] = json!("full");
     }
-    let update_signals = method.starts_with("simulation.");
     let path = root.0.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         studio_service::call(
@@ -61,28 +62,6 @@ async fn command(
     })
     .await
     .map_err(|e| e.to_string())??;
-    if update_signals {
-        let annotation = &result["session"]["annotation"];
-        if let (Some(shared), Some(revision)) = (
-            app.try_state::<native::Shared>(),
-            annotation["revision"].as_u64(),
-        ) {
-            if let (Ok(values), Ok(register_d)) = (
-                serde_json::from_value(annotation["values"].clone()),
-                serde_json::from_value(annotation["register_d"].clone()),
-            ) {
-                let mut native = shared.lock().unwrap();
-                if native.renderer.set_signal_sample(
-                    annotation["version"].as_u64().unwrap_or(0),
-                    revision,
-                    values,
-                    register_d,
-                ) {
-                    native.dirty = true;
-                }
-            }
-        }
-    }
     if notify {
         sync::wake(&app);
         let _ = app.emit("design-changed", ());
@@ -393,9 +372,10 @@ fn main() {
                 drag_measurement::start(app.handle().clone(), path);
             }
             let handle = app.handle().clone();
+            let mut annotation_cursor = None;
             std::thread::spawn(move || loop {
                 let _ = receiver.recv_timeout(Duration::from_millis(100));
-                if let Err(e) = sync::poll(&handle) {
+                if let Err(e) = sync::poll(&handle, &mut annotation_cursor) {
                     eprintln!("Native sync: {e}");
                 }
                 let h = handle.clone();

@@ -198,6 +198,7 @@ fn node_labels(n: &design_core::Node) -> NodeLabels {
         symbol: symbol.into(),
         caption,
         state: None,
+        changed_bits: None,
         next_state: None,
         signal_width: n.width,
         title: text(&title, &title, &title),
@@ -277,7 +278,13 @@ pub fn project(
     Ok((editor.document().clone(), catalog, ids))
 }
 
+#[derive(Default)]
+pub struct FaninMarks {
+    pub edges: Vec<String>,
+    pub masks: BTreeMap<String, String>,
+}
 struct SignalSample {
+    fanin: Option<FaninMarks>,
     revision: u64,
     values: BTreeMap<String, String>,
     register_d: BTreeMap<String, String>,
@@ -290,7 +297,6 @@ pub struct Renderer {
     size: [u32; 2],
     projection: Option<retained::RetainedProjection>,
     signal_sample: Option<SignalSample>,
-    sample_version: u64,
     displayed_sample_revision: Option<u64>,
     node_colors: BTreeMap<String, String>,
     gate_symbols: bool,
@@ -310,7 +316,6 @@ impl Renderer {
             size: [width, height],
             projection: None,
             signal_sample: None,
-            sample_version: 0,
             displayed_sample_revision: None,
             node_colors: BTreeMap::new(),
             gate_symbols: false,
@@ -431,21 +436,17 @@ impl Renderer {
     }
     pub fn set_signal_sample(
         &mut self,
-        version: u64,
         revision: u64,
         values: BTreeMap<String, String>,
         register_d: BTreeMap<String, String>,
-    ) -> bool {
-        if version <= self.sample_version {
-            return false;
-        }
-        self.sample_version = version;
+        fanin: Option<FaninMarks>,
+    ) {
         self.signal_sample = Some(SignalSample {
+            fanin,
             revision,
             values,
             register_d,
         });
-        true
     }
     pub fn draw_editor(
         &mut self,
@@ -465,7 +466,9 @@ impl Renderer {
             for label in projection.labels.values_mut() {
                 label.state = None;
                 label.next_state = None;
+                label.changed_bits = None;
             }
+            projection.index.set_fanin_edges(None);
             self.displayed_sample_revision = None;
         }
         if self
@@ -474,6 +477,7 @@ impl Renderer {
             .is_some_and(|sample| sample.revision <= revision)
         {
             let SignalSample {
+                fanin,
                 revision: sample_revision,
                 values,
                 register_d,
@@ -483,8 +487,13 @@ impl Renderer {
                     if let Some(label) = projection.labels.get_mut(&node.id) {
                         label.state = values.get(&node.id).cloned();
                         label.next_state = register_d.get(&node.id).cloned();
+                        label.changed_bits =
+                            fanin.as_ref().and_then(|f| f.masks.get(&node.id)).cloned();
                     }
                 }
+                projection.index.set_fanin_edges(
+                    fanin.map(|f| f.edges.iter().map(|id| stable_id("edge", id)).collect()),
+                );
                 self.displayed_sample_revision = Some(revision);
             }
         }
@@ -550,6 +559,57 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fanin_marks_only_requested_cables_and_restores_cached_scene() {
+        let (doc, mut catalog, _) = project(&Document::demo()).unwrap();
+        let mut index = SceneIndex::new(&doc);
+        let view = Viewport {
+            origin: [0., 0.],
+            size: [1800., 1200.],
+            zoom: 1.,
+        };
+        for theme in [Theme::Light, Theme::Dark] {
+            let build = |index: &SceneIndex, labels: &LabelCatalog| {
+                index
+                    .scene_with_theme(
+                        view,
+                        &Default::default(),
+                        &Default::default(),
+                        labels,
+                        Locale::En,
+                        theme,
+                    )
+                    .unwrap()
+            };
+            let baseline = build(&index, &catalog);
+            index.set_fanin_edges(Some([stable_id("edge", "a_add")].into()));
+            catalog.get_mut("add").unwrap().changed_bits = Some("0x4".into());
+            let scene = build(&index, &catalog);
+            let wires: Vec<_> = scene
+                .quads
+                .iter()
+                .filter(|quad| quad.params[2] == -1. && quad.rect[2] > 25.)
+                .collect();
+            assert!(wires
+                .iter()
+                .any(|q| q.color == theme.palette().amber.linear()));
+            assert!(wires
+                .iter()
+                .any(|q| q.color == theme.palette().border.linear()));
+            assert!(scene.labels.iter().any(|label| label.text == "Δ 0x4"));
+            let cached = build(&index, &catalog);
+            assert_eq!(cached.geometry_stats.rebuilt_edges, 0);
+            index.set_fanin_edges(None);
+            catalog.get_mut("add").unwrap().changed_bits = None;
+            let restored = build(&index, &catalog);
+            assert_eq!(restored.labels, baseline.labels);
+            assert_eq!(
+                bytemuck::cast_slice::<_, u8>(&restored.quads),
+                bytemuck::cast_slice::<_, u8>(&baseline.quads)
+            );
+        }
+    }
+
     #[test]
     fn smallest_lod_uses_role_fills_and_centered_white_symbols_only() {
         let (doc, catalog, _) = project(&Document::demo()).unwrap();

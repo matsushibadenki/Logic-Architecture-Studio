@@ -1,3 +1,4 @@
+import { Fanin } from "./Fanin";
 import { EdaJobStatus, useEdaJob } from "./EdaJob";
 import { isSequential } from "../types";
 import { StimulusTable } from "./StimulusTable";
@@ -8,6 +9,7 @@ import {
   Download,
   List,
   Activity,
+  Waypoints,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -39,7 +41,7 @@ export function Simulation({
   const [values, setValues] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<"table" | "wave">("table");
   const [wavePage, setWavePage] = useState(0);
-  const [jump, setJump] = useState<{ traceId: string; signalId: string }>();
+  const [jump, setJump] = useState<{ traceId: string; signalId: string; sequence: number }>();
   const sequential = isSequential(snapshot.document);
   const inputs = () =>
     Object.fromEntries(
@@ -56,24 +58,30 @@ export function Simulation({
       ],
     });
   const evaluate = () => simulate("simulation.evaluate", { inputs: inputs() });
-  const choose = (index: number, radix = trace?.radix ?? 10) =>
-    trace &&
-    simulate("simulation.select", {
-      expected_revision: snapshot.revision,
-      trace_id: trace.id,
-      index,
-      radix,
+  const focus = (index: number, node: string) =>
+    trace && simulate("simulation.highlight_fanin", {
+      expected_revision: snapshot.revision, trace_id: trace.id, cursor_index: trace.selected,
+      node, index, pre: false, select_sample: true,
     });
+  const choose = (index: number, radix = trace?.radix ?? 10) => {
+    if (!trace) return;
+    if (index !== trace.selected && trace.annotation?.highlight && jump?.traceId === trace.id)
+      return focus(index, jump.signalId);
+    return simulate("simulation.select", {
+      expected_revision: snapshot.revision, trace_id: trace.id, index, radix,
+    });
+  };
   async function jumpToFailure(failure: AssertionFailure) {
     if (!trace || !current) return;
     const signalIndex = trace.signals.findIndex(
       (signal) => signal.kind === "output" && signal.name === failure.signal,
     );
     if (signalIndex < 0) return;
-    const result = await choose(failure.cycle);
+    const signalId = trace.signals[signalIndex].id;
+    const result = await focus(failure.cycle, signalId);
     if (result?.id !== trace.id || result.selected !== failure.cycle) return;
     setWavePage(Math.floor(signalIndex / SIGNALS_PER_PAGE));
-    setJump({ traceId: trace.id, signalId: trace.signals[signalIndex].id });
+    setJump(previous => ({ traceId: trace.id, signalId, sequence: (previous?.sequence ?? 0) + 1 }));
     setMode("wave");
   }
   async function rerun() {
@@ -278,6 +286,12 @@ export function Simulation({
                 <option value={16}>HEX</option>
               </select>
             </label>
+            {trace.annotation?.highlight && (
+              <IconButton icon={Waypoints} active label={t("faninClear")} disabled={busy || !current}
+                onClick={() => void simulate("simulation.highlight_fanin", {
+                  expected_revision: snapshot.revision, trace_id: trace.id, cursor_index: trace.selected, node: null,
+                })} />
+            )}
             <span className="trace-position">
               {t("sample")} {trace.selected + 1} / {trace.samples.length} · r
               {trace.revision}
@@ -374,6 +388,11 @@ export function Simulation({
                   zoom: t("zoomIn"),
                 }}
               />
+            )}
+            {current && mode === "wave" && jump?.traceId === trace.id && (
+              <Fanin key={JSON.stringify([trace.id, jump.sequence, trace.selected])}
+                snapshot={snapshot} traceId={trace.id} signal={jump.signalId}
+                mode={trace.fanin_mode} busy={busy} index={trace.selected} radix={trace.radix} highlight={trace.annotation?.highlight} />
             )}
           </div>
         </>

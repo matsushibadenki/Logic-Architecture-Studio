@@ -3291,3 +3291,89 @@ html.toolbar-document,
 .netlist-path-modes {
   margin-top: 8px;
 }
+
+.patch-intent {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.patch-intent > li {
+  padding: 5px 8px;
+  border-left: 2px solid var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.tool-list > .rtl-import {
+  display: block;
+  grid-column: 1 / -1;
+}
+
+.fanin .cycle-trace {
+  overflow: auto;
+  max-height: 240px;
+}
+
+.hdl-matches {
+  min-width: 0;
+  margin: 4px 0;
+  border: 1px solid var(--color-rule);
+}
+.hdl-matches label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-block: 4px;
+}
+.hdl-matches code {
+  overflow-wrap: anywhere;
+}
+.hdl-matches select {
+  max-width: 100%;
+}
+
+.rich-circuit .wire[data-fanin="traced"] .wire-core {
+  stroke: var(--color-warning);
+}
+.rich-circuit .wire[data-fanin="outside"] .wire-core {
+  opacity: 0.32;
+}
+.fanin-instance {
+  max-width: 14em;
+  min-width: 0;
+}
+
+.rich-circuit .node-delta-mask {
+  fill: var(--color-warning);
+  font-family: var(--font-mono);
+  font-weight: 650;
+  pointer-events: none;
+}
+
+.fanin .mux-choice {
+  display: inline-block;
+  margin-inline-start: .6em;
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+
+.model-impact ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.model-impact li {
+  display: grid;
+  gap: 3px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-rule);
+  overflow-wrap: anywhere;
+}
+
+.generated-regression ol {
+  margin: 0 0 8px;
+  padding: 0;
+}

@@ -32,6 +32,7 @@ export async function rpc<T = unknown>(
     [
       "module.import_snippet",
       "module.group",
+      "rtl.apply_import",
       "module.edit",
       "module.instantiate",
       "module.explode",

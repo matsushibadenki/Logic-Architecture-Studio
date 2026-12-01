@@ -200,6 +200,48 @@ pub async fn model_propose(
     Ok(json!({"patch":patch,"preview":preview}))
 }
 
+fn comparison_feedback(comparison: &Value) -> String {
+    let report = &comparison["candidate"]["report"];
+    let (Some(passed), Some(total)) = (report["passed"].as_u64(), report["total"].as_u64()) else {
+        return "stimulus comparison could not run".into();
+    };
+    let mut summary = format!("{passed}/{total} assertions passed");
+    if let Some(changes) = comparison["output_impact"]["changes"].as_array() {
+        summary.push_str(&format!(
+            ", differing outputs on saved stimuli: {}",
+            changes.len()
+        ));
+        let examples = changes
+            .iter()
+            .take(4)
+            .filter_map(|change| {
+                Some(format!(
+                    "{} ({} changed cycles, {} without direct expectation)",
+                    change["signal"].as_str()?,
+                    change["changed_cycles"].as_u64()?,
+                    change["without_expectation"].as_u64()?
+                ))
+            })
+            .collect::<Vec<_>>();
+        if !examples.is_empty() {
+            summary.push_str(&format!(" including {}", examples.join(", ")));
+        }
+    }
+    let generated = &comparison["generated_regression"];
+    if let Some(trials) = generated["trials"].as_u64() {
+        if let Some(signal) = generated["witness"]["signal"].as_str() {
+            summary.push_str(&format!(
+                ", generated stimuli revealed a difference on {signal} ({trials} patterns tested)"
+            ));
+        } else {
+            summary.push_str(&format!(
+                ", no output difference in {trials} generated patterns"
+            ));
+        }
+    }
+    summary
+}
+
 static EXPLORATION_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const MAX_ATTEMPTS: u8 = 4;
 const SEARCH_TIME: Duration = Duration::from_secs(90);
@@ -275,11 +317,7 @@ pub async fn model_explore(
         .await;
         match outcome {
             Ok(Ok((patch, preview, comparison))) => {
-                let report = &comparison["candidate"]["report"];
-                let outcome = match (report["passed"].as_u64(), report["total"].as_u64()) {
-                    (Some(passed), Some(total)) => format!("{passed}/{total} assertions passed"),
-                    _ => "stimulus comparison could not run".into(),
-                };
+                let outcome = comparison_feedback(&comparison);
                 request
                     .feedback
                     .push(format!("Attempt {attempt}, {}: {outcome}.", patch.label));
@@ -310,6 +348,23 @@ mod tests {
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn exploration_feedback_reports_differences_even_when_all_expectations_pass() {
+        let comparison = json!({
+            "candidate":{"report":{"passed":3,"total":3}},
+            "output_impact":{"changes":[{"signal":"result","changed_cycles":2,"without_expectation":2}]}
+        });
+        assert_eq!(comparison_feedback(&comparison),
+            "3/3 assertions passed, differing outputs on saved stimuli: 1 including result (2 changed cycles, 2 without direct expectation)");
+        let generated = json!({
+            "candidate":{"report":{"passed":4,"total":4}},
+            "output_impact":{"changes":[]},
+            "generated_regression":{"status":"complete","trials":33,"witness":{"signal":"result"}}
+        });
+        assert!(comparison_feedback(&generated)
+            .contains("generated stimuli revealed a difference on result (33 patterns tested)"));
+    }
 
     #[test]
     #[ignore = "Requires macOS sandbox access to loopback TCP"]

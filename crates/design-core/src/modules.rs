@@ -106,6 +106,20 @@ fn unique(prefix: &str, used: &mut BTreeSet<String>) -> String {
     }
     unreachable!()
 }
+/// Maps elaborated IDs back to local schematic entities, separately for each instance.
+#[derive(Default)]
+pub struct ElaborationOrigins {
+    pub instances: BTreeMap<String, InstanceOrigin>,
+    pub node_names: BTreeMap<String, String>,
+    pub nodes: BTreeMap<String, (String, String)>,
+    pub edges: BTreeMap<String, (String, String)>,
+}
+
+pub struct InstanceOrigin {
+    pub definition: String,
+    pub display_path: String,
+}
+
 fn scoped(path: &str, id: &str) -> String {
     let digest = Sha256::digest(format!("{path}/{id}").as_bytes());
     format!("m_{:x}", digest)[..42].to_string()
@@ -128,7 +142,18 @@ impl Document {
     /// preserve signed widths and let the existing sequential engine see registers
     /// inside arbitrary nested instances, including feedback across boundaries.
     pub fn flatten(&self) -> Result<Document, String> {
+        self.elaborate(None)
+    }
+
+    pub fn flatten_with_origins(&self) -> Result<(Document, ElaborationOrigins), String> {
+        let mut origins = ElaborationOrigins::default();
+        let document = self.elaborate(Some(&mut origins))?;
+        Ok((document, origins))
+    }
+
+    fn elaborate(&self, origins: Option<&mut ElaborationOrigins>) -> Result<Document, String> {
         struct Builder<'a> {
+            origins: Option<&'a mut ElaborationOrigins>,
             library: &'a BTreeMap<String, Arc<ModuleDefinition>>,
             nodes: Vec<Node>,
             edges: Vec<Edge>,
@@ -180,6 +205,19 @@ impl Document {
                         }
                         self.stack.push(definition.clone());
                         let subpath = format!("{path}/{}", n.id);
+                        if let Some(map) = &mut self.origins {
+                            let parent = map
+                                .instances
+                                .get(path)
+                                .map_or("", |p| p.display_path.as_str());
+                            map.instances.insert(
+                                subpath.clone(),
+                                InstanceOrigin {
+                                    definition: definition.clone(),
+                                    display_path: format!("{parent}/{}", n.name),
+                                },
+                            );
+                        }
                         let (subin, subout) = self.expand(&def.nodes, &def.edges, &subpath)?;
                         self.stack.pop();
                         for p in def.nodes.iter().filter(|p| p.kind == Kind::Input) {
@@ -201,6 +239,11 @@ impl Document {
                         let mut flat = n.clone();
                         if !path.is_empty() {
                             flat.id = scoped(path, &n.id);
+                            if let Some(map) = &mut self.origins {
+                                map.node_names.insert(flat.id.clone(), n.name.clone());
+                                map.nodes
+                                    .insert(flat.id.clone(), (path.into(), n.id.clone()));
+                            }
                             let readable = format!(
                                 "{}_{}",
                                 path.trim_start_matches('/').replace('/', "_"),
@@ -251,12 +294,17 @@ impl Document {
                         .get(&(e.to.clone(), e.port.clone()))
                         .ok_or("Unknown module destination port")?;
                     let target = nodes.by_id(&e.to).ok_or("Unknown destination")?;
+                    let id = if path.is_empty() {
+                        e.id.clone()
+                    } else {
+                        let id = scoped(path, &e.id);
+                        if let Some(map) = &mut self.origins {
+                            map.edges.insert(id.clone(), (path.into(), e.id.clone()));
+                        }
+                        id
+                    };
                     self.edges.push(Edge {
-                        id: if path.is_empty() {
-                            e.id.clone()
-                        } else {
-                            scoped(path, &e.id)
-                        },
+                        id,
                         from: from.clone(),
                         source_port: "y".into(),
                         to: to.clone(),
@@ -274,6 +322,7 @@ impl Document {
             }
         }
         let mut b = Builder {
+            origins,
             library: &self.modules,
             nodes: vec![],
             edges: vec![],

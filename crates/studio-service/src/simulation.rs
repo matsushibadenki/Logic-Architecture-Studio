@@ -1,5 +1,7 @@
 //! Ephemeral, shared simulation state. Windows are replicas, never trace owners.
+use design_core::modules::ElaborationOrigins;
 use design_core::{CycleInput, CycleSample, Document, Kind, Workspace};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -9,7 +11,42 @@ pub(crate) struct Session {
     version: u64,
     trace: Option<Trace>,
 }
+#[derive(Default, Serialize)]
+struct ScopeMarks {
+    definition: Option<String>,
+    display_path: String,
+    values: BTreeMap<String, String>,
+    masks: BTreeMap<String, String>,
+    edges: Vec<String>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum FaninMode {
+    #[default]
+    Structural,
+    Selected,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct TracePoint {
+    node: String,
+    index: usize,
+    #[serde(default)]
+    pre: bool,
+    via: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Highlight {
+    #[serde(flatten)]
+    point: TracePoint,
+    scopes: BTreeMap<String, ScopeMarks>,
+}
 struct Trace {
+    fanin_mode: FaninMode,
+    origins: ElaborationOrigins,
+    highlight: Option<Highlight>,
     id: String,
     revision: u64,
     document: Arc<Document>,
@@ -22,11 +59,14 @@ struct Trace {
     external: Option<Value>,
     external_vcd: Option<String>,
 }
-fn simulation_document(workspace: &Workspace) -> Result<Arc<Document>, String> {
+fn simulation_document(
+    workspace: &Workspace,
+) -> Result<(Arc<Document>, ElaborationOrigins), String> {
     if workspace.document.has_modules() {
-        Ok(Arc::new(workspace.document.flatten()?))
+        let (doc, map) = workspace.document.flatten_with_origins()?;
+        Ok((Arc::new(doc), map))
     } else {
-        Ok(workspace.document.clone())
+        Ok((workspace.document.clone(), ElaborationOrigins::default()))
     }
 }
 
@@ -52,11 +92,14 @@ impl Session {
         workspace: &Workspace,
         run: crate::rtl_stimuli::Run,
     ) -> Result<(), String> {
-        let document = simulation_document(workspace)?;
+        let (document, origins) = simulation_document(workspace)?;
         let id = self.next_trace_id();
         self.version += 1;
         let radix = self.trace.as_ref().map_or(10, |t| t.radix);
         self.trace = Some(Trace {
+            fanin_mode: FaninMode::default(),
+            origins,
+            highlight: None,
             id,
             revision: workspace.revision,
             document,
@@ -72,6 +115,14 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn native_annotation(&self, revision: u64) -> Value {
+        self.trace
+            .as_ref()
+            .filter(|t| t.revision == revision)
+            .map(|t| t.root_sample(true))
+            .unwrap_or_else(|| json!({"values":{}, "register_d":{}, "fanin":null}))
+    }
+
     pub fn execute(
         &mut self,
         workspace: &Workspace,
@@ -85,7 +136,7 @@ impl Session {
                 {
                     return Err("Revision conflict".into());
                 }
-                let document = simulation_document(workspace)?;
+                let (document, origins) = simulation_document(workspace)?;
                 let mut checks = None;
                 let mut testbench_version = None;
                 let (cycles, samples) = if method == "simulation.testbench" {
@@ -119,6 +170,9 @@ impl Session {
                 let id = self.next_trace_id();
                 let radix = self.trace.as_ref().map_or(10, |t| t.radix);
                 self.trace = Some(Trace {
+                    fanin_mode: FaninMode::default(),
+                    origins,
+                    highlight: None,
                     id,
                     revision: workspace.revision,
                     document,
@@ -141,8 +195,45 @@ impl Session {
                 if index >= trace.samples.len() || ![10, 16].contains(&radix) {
                     return Err("Invalid sample or radix".into());
                 }
+                if index != trace.selected {
+                    trace.highlight = None;
+                } else if radix != trace.radix {
+                    trace.refresh_highlight(radix, trace.fanin_mode)?;
+                }
                 trace.selected = index;
                 trace.radix = radix;
+                self.version += 1;
+            }
+            "simulation.set_fanin_mode" => {
+                let trace = self.trace.as_mut().ok_or("No simulation trace")?;
+                trace.check_cursor(workspace.revision, args)?;
+                let mode = serde_json::from_value(args["mode"].clone())
+                    .map_err(|_| "Unknown fan-in mode")?;
+                trace.refresh_highlight(trace.radix, mode)?;
+                trace.fanin_mode = mode;
+                self.version += 1;
+            }
+            "simulation.fanin" => {
+                let trace = self.trace.as_ref().ok_or("No simulation trace")?;
+                trace.check_request(workspace.revision, args)?;
+                return trace
+                    .fanin(trace_point(args)?, trace.radix, trace.fanin_mode)
+                    .map(|(rows, _)| json!({"rows":rows}));
+            }
+            "simulation.highlight_fanin" => {
+                let trace = self.trace.as_mut().ok_or("No simulation trace")?;
+                trace.check_cursor(workspace.revision, args)?;
+                trace.highlight = if args.get("node") == Some(&Value::Null) {
+                    None
+                } else {
+                    let highlight = trace
+                        .fanin(trace_point(args)?, trace.radix, trace.fanin_mode)?
+                        .1;
+                    if args["select_sample"] == true {
+                        trace.selected = highlight.point.index;
+                    }
+                    Some(highlight)
+                };
                 self.version += 1;
             }
             "simulation.vcd" => {
@@ -169,7 +260,7 @@ impl Session {
             return Ok(json!({"changed":false,"cursor":cursor}));
         }
         let session = self.trace.as_ref().map(|trace| {
-            json!({"id":trace.id,"revision":trace.revision,"cycles":trace.cycles,"samples":trace.samples,"selected":trace.selected,"radix":trace.radix,"checks":trace.checks,"external":trace.external,"testbench_version":trace.testbench_version,
+            json!({"id":trace.id,"revision":trace.revision,"cycles":trace.cycles,"samples":trace.samples,"selected":trace.selected,"radix":trace.radix,"fanin_mode":trace.fanin_mode,"checks":trace.checks,"external":trace.external,"testbench_version":trace.testbench_version,
                 "signals": trace.document.nodes.iter().filter(|n| matches!(n.kind, Kind::Input | Kind::Output | Kind::Register)).map(|n| json!({"id":n.id,"name":n.name,"kind":n.kind,"width":n.width,"signed":n.signed})).collect::<Vec<_>>(),
                 "annotation": if trace.revision == workspace.revision { trace.annotation(self.version) } else { Value::Null }})
         });
@@ -183,8 +274,184 @@ impl Session {
     }
 }
 
+fn trace_point(args: &Value) -> Result<TracePoint, String> {
+    serde_json::from_value(args.clone()).map_err(|e| e.to_string())
+}
+
 impl Trace {
+    fn check_cursor(&self, revision: u64, args: &Value) -> Result<(), String> {
+        self.check_request(revision, args)?;
+        if args["cursor_index"].as_u64() != Some(self.selected as u64) {
+            return Err("Simulation cursor changed".into());
+        }
+        Ok(())
+    }
+
+    fn refresh_highlight(&mut self, radix: u32, mode: FaninMode) -> Result<(), String> {
+        if let Some(focus) = &self.highlight {
+            self.highlight = Some(self.fanin(focus.point.clone(), radix, mode)?.1);
+        }
+        Ok(())
+    }
+
+    fn fanin(
+        &self,
+        point: TracePoint,
+        radix: u32,
+        mode: FaninMode,
+    ) -> Result<(Vec<Value>, Highlight), String> {
+        let id = point.node.as_str();
+        let index = point.index;
+        let pre = point.pre;
+        if index >= self.samples.len() {
+            return Err("Invalid sample".into());
+        }
+        let values = |i: usize| -> Result<std::borrow::Cow<'_, BTreeMap<String, u64>>, String> {
+            if pre {
+                Ok(std::borrow::Cow::Owned(self.document.pre_edge_values(
+                    &self.cycles[i],
+                    i.checked_sub(1).map(|j| &self.samples[j]),
+                )?))
+            } else {
+                Ok(std::borrow::Cow::Borrowed(&self.samples[i].values))
+            }
+        };
+        let now = values(index)?;
+        let previous = index.checked_sub(1).map(values).transpose()?;
+        let mut drivers = BTreeMap::new();
+        for edge in &self.document.edges {
+            drivers
+                .entry(edge.to.as_str())
+                .or_insert_with(Vec::new)
+                .push(edge);
+        }
+        let mut queue = std::collections::VecDeque::from([id]);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rows = Vec::new();
+        let mut scopes = BTreeMap::<String, ScopeMarks>::new();
+        let local = |map: &BTreeMap<String, (String, String)>, id: &str| {
+            map.get(id)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), id.to_owned()))
+        };
+        if let Some(via) = point.via.as_deref() {
+            let edge = self
+                .document
+                .edges
+                .by_id(via)
+                .ok_or("Unknown register input wire")?;
+            if !pre
+                || self.cycles[index].reset
+                || edge.from != id
+                || self.document.node(&edge.to)?.kind != Kind::Register
+            {
+                return Err("Wire is not a captured register input at this sample".into());
+            }
+            let (scope, local_id) = local(&self.origins.edges, via);
+            scopes.entry(scope).or_default().edges.push(local_id);
+        }
+        while let Some(id) = queue.pop_front() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let node = self.document.node(id)?;
+            let bits = *now.get(id).ok_or("Missing signal sample")?;
+            let prior = previous.as_ref().and_then(|v| v.get(id)).copied();
+            let format = |v| {
+                if radix == 16 {
+                    format!(
+                        "0x{v:0width$X}",
+                        width = usize::from(node.width).div_ceil(4)
+                    )
+                } else {
+                    node.decimal(v)
+                }
+            };
+            let mut origin = Value::Null;
+            let mut mux_choice = None;
+            if node.kind == Kind::Register {
+                // Before this edge, Q holds the preceding post-edge sample.
+                if pre {
+                    if let Some(i) = index.checked_sub(1) {
+                        origin = json!({"node":id,"index":i,"pre":false});
+                    }
+                } else if !self.cycles[index].reset {
+                    if let Some(edge) = drivers.get(id).and_then(|edges| edges.first()) {
+                        origin = json!({"node":edge.from,"index":index,"pre":true,"via":edge.id});
+                    }
+                }
+            } else if let Some(edges) = drivers.get(id) {
+                if node.kind == Kind::Mux {
+                    let selector = edges
+                        .iter()
+                        .find(|edge| edge.port == "sel")
+                        .and_then(|edge| now.get(&edge.from))
+                        .ok_or("Missing MUX selector sample")?;
+                    mux_choice = Some((*selector, design_core::mux_data_port(*selector)));
+                }
+                for edge in edges {
+                    if mode == FaninMode::Selected
+                        && mux_choice
+                            .is_some_and(|(_, port)| edge.port != "sel" && edge.port != port)
+                    {
+                        continue;
+                    }
+                    queue.push_back(edge.from.as_str());
+                    let (scope, local_id) = local(&self.origins.edges, &edge.id);
+                    scopes.entry(scope).or_default().edges.push(local_id);
+                }
+            }
+            let (scope, local_id) = local(&self.origins.nodes, id);
+            let name = if scope.is_empty() {
+                node.name.clone()
+            } else {
+                format!(
+                    "{}/{}",
+                    self.origins.instances[&scope].display_path, self.origins.node_names[id]
+                )
+            };
+            let marks = scopes.entry(scope).or_default();
+            let value = format(bits);
+            marks.values.insert(local_id.clone(), value.clone());
+            if let Some(diff) = prior.map(|v| bits ^ v).filter(|&diff| diff != 0) {
+                marks.masks.insert(local_id, format!("0x{diff:X}"));
+            }
+            rows.push(json!({"id":id,"name":name,"value":value,
+                "previous":prior.map(format),"delta":prior.map(|v|format!("0x{:X}",bits ^ v)),
+                "mux_choice":mux_choice.map(|(selector,port)| json!({"selector":selector,"port":port})),
+                "origin":origin,"reset":node.kind == Kind::Register && !pre && self.cycles[index].reset}));
+        }
+        for (path, marks) in &mut scopes {
+            if let Some(instance) = self.origins.instances.get(path) {
+                marks.definition = Some(instance.definition.clone());
+                marks.display_path = instance.display_path.clone();
+            }
+        }
+        Ok((rows, Highlight { point, scopes }))
+    }
+
     fn annotation(&self, version: u64) -> Value {
+        let mut annotation = self.root_sample(false);
+        annotation["revision"] = json!(self.revision);
+        annotation["version"] = json!(version);
+        annotation["highlight"] = json!(self.highlight);
+        annotation
+    }
+
+    fn root_sample(&self, native: bool) -> Value {
+        if let Some(highlight) = &self.highlight {
+            let root = highlight.scopes.get("");
+            let mut sample = json!({"values":{}, "register_d":{}});
+            if let Some(root) = root {
+                sample["values"] = json!(root.values);
+            }
+            if native {
+                sample["fanin"] = root
+                    .map(|s| json!({"edges":s.edges,"masks":s.masks}))
+                    .unwrap_or_else(|| json!({"edges":[],"masks":{}}));
+            }
+            return sample;
+        }
         let sample = &self.samples[self.selected];
         let format = |node: &design_core::Node, bits| {
             if self.radix == 16 {
@@ -200,6 +467,7 @@ impl Trace {
             .document
             .nodes
             .iter()
+            .filter(|n| !native || !self.origins.nodes.contains_key(&n.id))
             .map(|node| (&node.id, format(node, sample.values[&node.id])))
             .collect();
         let mut register_d = BTreeMap::new();
@@ -209,11 +477,13 @@ impl Trace {
                 .nodes
                 .by_id(&edge.to)
                 .expect("validated trace target");
-            if target.kind == Kind::Register {
+            if target.kind == Kind::Register
+                && (!native || !self.origins.nodes.contains_key(&target.id))
+            {
                 register_d.insert(&edge.to, format(target, sample.values[&edge.from]));
             }
         }
-        json!({"version":version,"revision":self.revision,"values":values,"register_d":register_d})
+        json!({"values":values,"register_d":register_d})
     }
 
     fn check_request(&self, revision: u64, args: &Value) -> Result<(), String> {
@@ -319,6 +589,300 @@ mod tests {
     fn run(session: &mut Session, workspace: &Workspace) -> Value {
         session.execute(workspace, "simulation.cycles", &json!({"expected_revision":0,"cycles":[{"reset":true,"inputs":{"inc":"3"}},{"reset":false,"inputs":{"inc":"3"}},{"reset":false,"inputs":{"inc":"3"}},{"reset":false,"inputs":{"inc":"3"}},{"reset":true,"inputs":{"inc":"7"}}]})).unwrap()
     }
+    #[test]
+    fn fanin_separates_settled_values_and_captured_data() {
+        let mut session = Session::default();
+        let workspace = accumulator();
+        let response = run(&mut session, &workspace);
+        let query = |session: &mut Session, node, index, pre| {
+            session
+                .execute(
+                    &workspace,
+                    "simulation.fanin",
+                    &json!({
+                        "node": node, "index": index, "pre": pre,
+                        "trace_id":response["session"]["id"], "expected_revision":0
+                    }),
+                )
+                .unwrap()
+        };
+        let output = query(&mut session, "result", 2, false);
+        assert_eq!(output["rows"].as_array().unwrap().len(), 2);
+        let q = &output["rows"][1];
+        assert_eq!(q["value"], "6");
+        assert_eq!(q["previous"], "3");
+        assert_eq!(q["delta"], "0x5");
+        assert_eq!(
+            q["origin"],
+            json!({"node":"sum","index":2,"pre":true,"via":"e2"})
+        );
+        let before = query(&mut session, "sum", 2, true);
+        assert_eq!(before["rows"][0]["value"], "6");
+        assert_eq!(
+            query(&mut session, "sum", 2, false)["rows"][0]["value"],
+            "1"
+        );
+        assert_eq!(
+            query(&mut session, "acc", 0, false)["rows"][0]["origin"],
+            Value::Null
+        );
+    }
+    #[test]
+    fn highlighted_cone_stops_at_q_and_follows_only_the_captured_d_wire() {
+        let mut session = Session::default();
+        let ws = accumulator();
+        let initial = run(&mut session, &ws);
+        let mut args = json!({"node":"result","index":2,"pre":false,"select_sample":true,
+            "cursor_index":4,"trace_id":initial["session"]["id"],"expected_revision":0});
+        let mut mark = |args: &Value| session.execute(&ws, "simulation.highlight_fanin", args);
+        let result = mark(&args).unwrap();
+        let scope = &result["session"]["annotation"]["highlight"]["scopes"][""];
+        assert_eq!(scope["edges"], json!(["e3"]));
+        assert_eq!(scope["masks"], json!({"result":"0x5","acc":"0x5"}));
+        assert!(mark(&args).is_err()); // stale cursor
+        args["cursor_index"] = json!(2);
+        args["node"] = json!("sum");
+        args["pre"] = json!(true);
+        args["via"] = json!("e3");
+        assert!(mark(&args).is_err());
+        args["via"] = json!("e2");
+        let result = mark(&args).unwrap();
+        let scope = &result["session"]["annotation"]["highlight"]["scopes"][""];
+        assert_eq!(scope["values"]["sum"], "6");
+        assert_eq!(scope["edges"], json!(["e2", "e0", "e1"]));
+        assert!(scope["masks"]["inc"].is_null());
+        args["index"] = json!(4); // reset prevents capture
+        assert!(mark(&args).is_err());
+        args["node"] = Value::Null;
+        let cleared = mark(&args).unwrap();
+        assert!(cleared["session"]["annotation"]["highlight"].is_null());
+        assert_eq!(cleared["session"]["annotation"]["values"]["sum"], "1");
+        assert_eq!(ws.revision, 0);
+    }
+
+    #[test]
+    fn selected_mux_cone_keeps_the_control_and_only_the_driving_branch() {
+        let mut ws = Workspace::default();
+        Arc::make_mut(&mut ws.testbench).rows = design_core::testbench::Testbench::import_csv(
+            &ws.document,
+            "reset,in.a,in.b,in.op\n0,6,3,0\n0,6,3,1\n0,6,3,2\n0,6,3,3\n",
+        )
+        .unwrap();
+        let mut session = Session::default();
+        let run = session
+            .execute(
+                &ws,
+                "simulation.testbench",
+                &json!({"expected_revision":0,"expected_version":ws.testbench.version}),
+            )
+            .unwrap();
+        let mut args = json!({"expected_revision":0,"trace_id":run["session"]["id"],"cursor_index":3,"node":"result","index":3});
+        let set =
+            |s: &mut Session, mode: &str| {
+                s.execute(&ws,"simulation.set_fanin_mode",&json!({
+            "expected_revision":0,"trace_id":args["trace_id"],"cursor_index":3,"mode":mode
+        }))
+            };
+        let structural = session
+            .execute(&ws, "simulation.highlight_fanin", &args)
+            .unwrap();
+        let edges = |r: &Value| {
+            r["session"]["annotation"]["highlight"]["scopes"][""]["edges"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(edges(&structural), ws.document.edges.len());
+        let selected = set(&mut session, "selected").unwrap();
+        assert_eq!(edges(&selected), 5);
+        assert!(set(&mut session, "bad").is_err());
+        assert_eq!(
+            edges(&set(&mut session, "structural").unwrap()),
+            ws.document.edges.len()
+        );
+        set(&mut session, "selected").unwrap();
+        for (index, (gate, port, output)) in [
+            ("add", "d0", "9"),
+            ("bit_and", "d1", "2"),
+            ("bit_xor", "d2", "5"),
+            ("bit_xor", "d2", "5"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            args["index"] = json!(index);
+            let result = session
+                .execute(&ws, "simulation.highlight_fanin", &args)
+                .unwrap();
+            let root = &result["session"]["annotation"]["highlight"]["scopes"][""];
+            assert_eq!(root["values"]["result"], output);
+            assert_eq!(root["edges"].as_array().unwrap().len(), 5);
+            for edge in [
+                "select_result".into(),
+                "op_select".into(),
+                format!("{gate}_select"),
+                format!("a_{gate}"),
+                format!("b_{gate}"),
+            ] {
+                assert!(root["edges"].as_array().unwrap().contains(&json!(edge)));
+            }
+            let read = session.execute(&ws, "simulation.fanin", &args).unwrap();
+            let mux = read["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "select")
+                .unwrap();
+            assert_eq!(mux["mux_choice"], json!({"selector":index,"port":port}));
+        }
+        let hex = session
+            .execute(
+                &ws,
+                "simulation.select",
+                &json!({
+                    "expected_revision":0,"trace_id":args["trace_id"],"index":3,"radix":16
+                }),
+            )
+            .unwrap();
+        assert_eq!(edges(&hex), 5);
+        assert_eq!(
+            hex["session"]["annotation"]["values"]["result"],
+            "0x00000005"
+        );
+    }
+
+    #[test]
+    fn nested_mux_uses_the_selector_at_the_inspected_clock_phase() {
+        let mut ws = Workspace::default();
+        let mut doc = (*ws.document).clone();
+        let mut reg = doc.node("op").unwrap().clone();
+        reg.kind = Kind::Register;
+        reg.id = "ctrl".into();
+        reg.name = "control".into();
+        doc.nodes.push(reg);
+        let wire = doc.edges.iter_mut().find(|e| e.port == "sel").unwrap();
+        let mut d = wire.clone();
+        d.id = "op_ctrl".into();
+        d.to = "ctrl".into();
+        d.port = "d".into();
+        wire.from = "ctrl".into();
+        doc.edges.push(d);
+        let (doc, inner) = doc.group_module(&["select".into()], "Choice").unwrap();
+        let (doc, outer) = doc
+            .group_module(std::slice::from_ref(&inner), "Wrapper")
+            .unwrap();
+        ws.document = Arc::new(doc);
+        let mut session = Session::default();
+        let run = session
+            .execute(
+                &ws,
+                "simulation.cycles",
+                &json!({"expected_revision":0,"cycles":[
+                    {"reset":true,"inputs":{"a":"6","b":"3","op":"0"}},
+                    {"reset":false,"inputs":{"a":"6","b":"3","op":"3"}}
+                ]}),
+            )
+            .unwrap();
+        let mut args = json!({"expected_revision":0,"trace_id":run["session"]["id"],"index":1,"cursor_index":1,"mode":"selected","node":"result"});
+        session
+            .execute(&ws, "simulation.set_fanin_mode", &args)
+            .unwrap();
+        for (pre, selector, port, value) in [(true, 0, "d0", "9"), (false, 3, "d2", "5")] {
+            args["pre"] = json!(pre);
+            let result = session
+                .execute(&ws, "simulation.highlight_fanin", &args)
+                .unwrap();
+            let scope = &result["session"]["annotation"]["highlight"]["scopes"]
+                [format!("/{outer}/{inner}")];
+            assert_eq!(scope["values"]["select"], value);
+            let read = session.execute(&ws, "simulation.fanin", &args).unwrap();
+            let mux = read["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| !row["mux_choice"].is_null())
+                .unwrap();
+            assert_eq!(mux["mux_choice"], json!({"selector":selector,"port":port}));
+            assert!(scope["edges"].as_array().unwrap().iter().all(|id| {
+                let edge = ws.document.modules["Choice"]
+                    .edges
+                    .by_id(id.as_str().unwrap())
+                    .unwrap();
+                edge.to != "select" || edge.port == "sel" || edge.port == port
+            }));
+        }
+    }
+
+    #[test]
+    fn nested_instance_overlays_keep_local_ids_and_independent_values() {
+        let mut ws = Workspace::default();
+        let (inner, child) = ws.document.group_module(&["add".into()], "Adder").unwrap();
+        let (outer, left) = inner
+            .group_module(std::slice::from_ref(&child), "Wrapper")
+            .unwrap();
+        let (mut doc, right) = outer.instantiate_module("Wrapper", 1800., 40.).unwrap();
+        let drivers: Vec<_> = doc.edges.iter().filter(|e| e.to == left).cloned().collect();
+        for mut edge in drivers {
+            edge.id = format!("extra_{}", edge.id);
+            edge.to = right.clone();
+            edge.from = "a".into();
+            doc.edges.push(edge);
+        }
+        let output = doc
+            .edges
+            .iter_mut()
+            .find(|e| e.to == "select" && e.port == "d1")
+            .unwrap();
+        output.from = right.clone();
+        output.source_port = "out0".into();
+        doc.nodes.iter_mut().find(|n| n.id == right).unwrap().name = "second".into();
+        ws.document = Arc::new(doc);
+        let mut session = Session::default();
+        Arc::make_mut(&mut ws.testbench).rows = design_core::testbench::Testbench::import_csv(
+            &ws.document,
+            "reset,in.a,in.b,in.op\n0,1,2,0\n0,3,2,0\n",
+        )
+        .unwrap();
+        let result = session
+            .execute(
+                &ws,
+                "simulation.testbench",
+                &json!({
+                    "expected_revision": 0, "expected_version": ws.testbench.version
+                }),
+            )
+            .unwrap();
+        let args = json!({"expected_revision":0,"trace_id":result["session"]["id"],
+            "node":"result","index":1,"cursor_index":1});
+        let result = session
+            .execute(&ws, "simulation.highlight_fanin", &args)
+            .unwrap();
+        let scopes = &result["session"]["annotation"]["highlight"]["scopes"];
+        let first = &scopes[format!("/{left}/{child}")];
+        let second = &scopes[format!("/{right}/{child}")];
+        assert_eq!(first["definition"], "Adder");
+        assert_eq!(first["edges"], second["edges"]);
+        assert_eq!(first["values"]["add"], "5");
+        assert_eq!(second["values"]["add"], "6");
+        assert_eq!(first["masks"]["add"], "0x6");
+        assert_eq!(second["masks"]["add"], "0x4");
+        assert_eq!(second["display_path"], format!("/second/{child}"));
+        assert!(session.native_annotation(0)["values"].get("add").is_none());
+        let hex = session
+            .execute(
+                &ws,
+                "simulation.select",
+                &json!({"expected_revision":0,
+            "trace_id":args["trace_id"],"index":1,"radix":16}),
+            )
+            .unwrap();
+        assert_eq!(
+            hex["session"]["annotation"]["highlight"]["scopes"][format!("/{left}/{child}")]
+                ["values"]["add"],
+            "0x00000005"
+        );
+    }
+
     #[test]
     fn signed_feedback_trace_formats_d_q_results_and_negative_expectations() {
         let mut w = accumulator();

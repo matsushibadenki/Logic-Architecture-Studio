@@ -156,6 +156,37 @@ fn experiments_are_isolated_and_stale_adoption_fails() {
 }
 
 #[test]
+fn candidate_reports_are_published_together_after_vector_evaluation() {
+    let mut workspace = Workspace::default();
+    let run = json!({"id":"exp_1"});
+    workspace.dispatch("experiment.create", json!({
+        "expected_revision":0, "name":"ALU comparison", "variants":[
+            {"name":"base","operations":[]},
+            {"name":"sub","operations":[{"op":"update_node","id":"add","kind":"sub"}]},
+            {"name":"different interface","operations":[{"op":"update_node","id":"result","name":"other"}]}
+        ]
+    }), "test").unwrap();
+    assert!(workspace
+        .dispatch("experiment.run", run.clone(), "test")
+        .is_err());
+    let experiment = &mut workspace.experiments[0];
+    assert!(experiment.candidates.iter().all(|c| c.report.is_none()));
+    experiment.candidates.pop();
+    workspace
+        .dispatch("experiment.run", run.clone(), "test")
+        .unwrap();
+    let result = workspace
+        .dispatch("experiment.compare", run, "test")
+        .unwrap();
+    let base = &result["candidates"][0]["report"];
+    let sub = &result["candidates"][1]["report"];
+    assert_eq!(base["passed"], 320);
+    assert_eq!(sub["total"], 320);
+    assert!(sub["passed"].as_u64().unwrap() < 320);
+    assert!(!sub["failures"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn mcp_schema_rejects_malformed_nested_patch() {
     let schema = protocol::tools()
         .into_iter()
