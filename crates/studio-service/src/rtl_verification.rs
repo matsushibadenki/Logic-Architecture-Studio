@@ -56,10 +56,19 @@ pub(crate) fn check_run_artifacts(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+struct RtlTestbench {
+    source: String,
+    reference: Vec<BTreeMap<String, u64>>,
+    contract: design_core::TestReport,
+}
+
 fn testbench(
     doc: &Document,
+    revision: u64,
     vectors: &[TestVector],
-) -> Result<(String, Vec<BTreeMap<String, u64>>), String> {
+) -> Result<RtlTestbench, String> {
+    use std::fmt::Write;
+    crate::jobs::checkpoint()?;
     let ports: Vec<_> = doc
         .nodes
         .iter()
@@ -91,44 +100,49 @@ fn testbench(
             .collect::<Vec<_>>()
             .join(",")
     );
-    let mut reference = vec![];
-    for (index, vector) in vectors.iter().enumerate() {
-        if text.len() > 16 * 1024 * 1024 {
-            return Err("RTL testbench exceeds 16 MiB".into());
-        }
-        let inputs = doc.parse_signals(&vector.inputs, Kind::Input)?;
-        if inputs.len() != ports.iter().filter(|n| n.kind == Kind::Input).count() {
-            return Err("Supply exactly the design inputs".into());
-        }
-        reference.push(doc.evaluate(&inputs)?);
-        for (i, n) in ports
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind == Kind::Input)
-        {
-            text += &format!(
-                "p{i} = {}'h{:x};\n",
-                n.width,
-                inputs.get(&n.name).ok_or("Missing input")? & design_core::mask(n.width)
-            );
-        }
-        let outputs: Vec<_> = ports
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind == Kind::Output)
-            .map(|(i, _)| format!("p{i}"))
-            .collect();
-        text += &format!(
-            "#1; $display(\"LAS_RESULT {index} {}\", {});\n",
-            vec!["%h"; outputs.len()].join(" "),
-            outputs.join(",")
-        );
-    }
+    let input_ports: Vec<_> = ports
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == Kind::Input)
+        .collect();
+    let output_ports: Vec<_> = ports
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == Kind::Output)
+        .map(|(i, _)| format!("p{i}"))
+        .collect();
+    let output_format = vec!["%h"; output_ports.len()].join(" ");
+    let output_list = output_ports.join(",");
+    let mut reference = Vec::new();
+    let contract =
+        design_core::verify_with_samples(doc, revision, vectors, |index, inputs, actual| {
+            if index % 64 == 0 {
+                crate::jobs::checkpoint()?;
+            }
+            for &(i, port) in &input_ports {
+                writeln!(text, "p{i} = {}'h{:x};", port.width, inputs[&port.name])
+                    .expect("write to String");
+            }
+            writeln!(
+                text,
+                "#1; $display(\"LAS_RESULT {index} {output_format}\", {output_list});"
+            )
+            .expect("write to String");
+            if text.len() > 16 * 1024 * 1024 {
+                return Err("RTL testbench exceeds 16 MiB".into());
+            }
+            reference.push(actual);
+            Ok(())
+        })?;
     text += "$display(\"LAS_DONE\"); $finish;\nend\nendmodule\n";
     if text.len() > 16 * 1024 * 1024 {
         return Err("RTL testbench exceeds 16 MiB".into());
     }
-    Ok((text, reference))
+    Ok(RtlTestbench {
+        source: text,
+        reference,
+        contract,
+    })
 }
 #[cfg(target_os = "macos")]
 fn tool_command(binary: &Path, dir: &Path) -> Result<Command, String> {
@@ -369,8 +383,16 @@ fn execute_stage(
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     crate::jobs::stage(log_name);
     let mut last_scan = Instant::now();
-    loop {
-        let status = child.try_wait();
+    let monitored = loop {
+        let exited = crate::tool_process::exited(&mut child);
+        #[cfg(unix)]
+        if exited
+            .as_ref()
+            .is_err_and(|error| error.raw_os_error() == Some(libc::ECHILD))
+        {
+            // We no longer own a waitable PID. Never signal its numeric group.
+            return Err(format!("Lost EDA child during {log_name}"));
+        }
         #[cfg(target_os = "macos")]
         let quota_error = match crate::tool_volume::exhausted(dir) {
             Ok(true) => Some("Tool exhausted the macOS disk quota".to_owned()),
@@ -379,7 +401,7 @@ fn execute_stage(
         };
         #[cfg(target_os = "macos")]
         let quota_error = quota_error.or_else(|| {
-            if matches!(status, Ok(None)) {
+            if matches!(exited, Ok(false)) {
                 check_process_group(child.id(), group_limits.0, group_limits.1).err()
             } else {
                 None
@@ -391,66 +413,65 @@ fn execute_stage(
             .and_then(|group| group.check(45_000_000).err());
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let quota_error = None;
-        let artifact_error =
-            if matches!(status, Ok(Some(_))) || last_scan.elapsed() >= Duration::from_millis(250) {
-                last_scan = Instant::now();
-                check_run_artifacts(dir).err()
-            } else {
-                None
-            };
-        let excessive = fs::metadata(dir.join(log_name))
-            .map(|m| m.len() > LOG_LIMIT)
-            .unwrap_or(false);
-        let vcd_excessive = fs::metadata(dir.join("simulation.vcd"))
-            .is_ok_and(|m| m.len() > crate::rtl_stimuli::VCD_LIMIT);
-        let cancelled = crate::jobs::cancelled();
-        let timed_out = Instant::now() >= deadline;
-        if cancelled
-            || timed_out
-            || excessive
-            || vcd_excessive
-            || status.is_err()
-            || artifact_error.is_some()
-            || quota_error.is_some()
-        {
-            #[cfg(target_os = "linux")]
-            let cleanup = cgroup.as_ref().map(|group| group.kill());
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            #[cfg(target_os = "linux")]
-            if let Some(Err(error)) = cleanup {
-                return Err(format!("Stop EDA cgroup: {error}"));
-            }
-            let error = if cancelled {
-                "Job cancelled".into()
-            } else if vcd_excessive {
-                "VCD exceeds 12 MiB".into()
-            } else if excessive {
-                "Tool output exceeded 4 MiB".into()
-            } else if let Some(error) = quota_error.or(artifact_error) {
-                error
-            } else if let Err(error) = status {
-                format!("Could not monitor EDA tool during {log_name}: {error}")
-            } else {
-                format!("Tool timed out during {log_name}")
-            };
-            return Err(error);
+        if crate::jobs::cancelled() {
+            break Err("Job cancelled".into());
         }
-        if let Some(status) = status.map_err(|e| e.to_string())? {
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt;
-                if status.signal() == Some(libc::SIGXFSZ) {
-                    return Err("Tool reached the OS file-size limit".into());
-                }
+        if let Some(error) = quota_error.or_else(|| output_limit_error(dir, log_name)) {
+            break Err(error);
+        }
+        if Instant::now() >= deadline {
+            break Err(format!("Tool timed out during {log_name}"));
+        }
+        match exited {
+            Ok(true) => break Ok(()),
+            Err(error) => {
+                break Err(format!(
+                    "Could not monitor EDA tool during {log_name}: {error}"
+                ))
             }
-            return Ok(status.success());
+            Ok(false) => {}
+        }
+        if last_scan.elapsed() >= Duration::from_millis(250) {
+            last_scan = Instant::now();
+            if let Err(error) = check_run_artifacts(dir) {
+                break Err(error);
+            }
         }
         std::thread::sleep(Duration::from_millis(20));
+    };
+
+    #[cfg(target_os = "linux")]
+    let group_stop = cgroup.as_ref().map(|group| group.kill()).transpose();
+    let status = crate::tool_process::finish(&mut child, monitored.is_err())
+        .map_err(|error| format!("Finish EDA stage {log_name}: {error}"))?;
+    #[cfg(target_os = "linux")]
+    group_stop.map_err(|error| format!("Stop EDA cgroup: {error}"))?;
+    monitored?;
+    // Inspect the final output after stopping remaining helpers, including
+    // when the tool itself returned an ordinary nonzero exit code.
+    check_run_artifacts(dir)?;
+    if let Some(error) = output_limit_error(dir, log_name) {
+        return Err(error);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal() == Some(libc::SIGXFSZ) {
+            return Err("Tool reached the OS file-size limit".into());
+        }
+    }
+    Ok(status.success())
+}
+
+fn output_limit_error(dir: &Path, log_name: &str) -> Option<String> {
+    if fs::metadata(dir.join(log_name)).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        Some("Tool output exceeded 4 MiB".into())
+    } else if fs::metadata(dir.join("simulation.vcd"))
+        .is_ok_and(|m| m.len() > crate::rtl_stimuli::VCD_LIMIT)
+    {
+        Some("VCD exceeds 12 MiB".into())
+    } else {
+        None
     }
 }
 pub(crate) fn log(dir: &Path, name: &str) -> String {
@@ -565,8 +586,11 @@ fn run_engine_source(
     source: &str,
     engine: Engine,
 ) -> Result<Value, String> {
-    let contract = design_core::verify(doc, revision, vectors)?;
-    let (bench, reference) = testbench(doc, vectors)?;
+    let RtlTestbench {
+        source: bench,
+        reference,
+        contract,
+    } = testbench(doc, revision, vectors)?;
     let compiler = super::executable(match engine {
         Engine::Icarus => "iverilog",
         Engine::Verilator => "verilator",
@@ -769,6 +793,59 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    #[ignore = "Runs native child processes (uses Seatbelt on macOS)"]
+    fn stage_exit_stops_background_workers_and_preserves_tool_status() {
+        let root = Root::new("worker-lifetime");
+        for code in ["0", "9"] {
+            let dir = root.0.join(code);
+            fs::create_dir(&dir).unwrap();
+            let success = execute_stage(
+                Path::new("/bin/sh"),
+                &[
+                    "-c",
+                    r#"
+                    (echo ready > ready; sleep 1; echo late > late) &
+                    while [ ! -s ready ]; do sleep 0.01; done
+                    exit "$1"
+                "#,
+                    "test",
+                    code,
+                ],
+                &dir,
+                "stage.log",
+                Instant::now() + Duration::from_secs(5),
+                #[cfg(target_os = "macos")]
+                MACOS_GROUP_LIMITS,
+            )
+            .unwrap();
+            assert_eq!(success, code == "0");
+            assert!(dir.join("ready").exists());
+        }
+        // No helpers: an already-exited leader must also keep its own status.
+        for (program, success) in [("/usr/bin/true", true), ("/usr/bin/false", false)] {
+            let actual = execute_stage(
+                Path::new(program),
+                &[],
+                &root.0,
+                "single.log",
+                Instant::now() + Duration::from_secs(5),
+                #[cfg(target_os = "macos")]
+                MACOS_GROUP_LIMITS,
+            )
+            .unwrap();
+            assert_eq!(actual, success);
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        for code in ["0", "9"] {
+            assert!(
+                !root.0.join(code).join("late").exists(),
+                "worker outlived stage {code}"
+            );
+        }
+    }
+
     #[test]
     fn rejects_missing_duplicate_out_of_order_and_unknown_result_values() {
         let reference = vec![BTreeMap::from([("out".into(), u64::MAX)])];
@@ -1308,6 +1385,28 @@ mod tests {
             })
             .collect();
         (doc, vectors)
+    }
+
+    #[test]
+    fn partial_batch_keeps_actual_rtl_reference_when_an_expectation_is_wrong() {
+        let (doc, mut vectors) = generated_circuit(0xb729, [7, 63]);
+        let mut last = vectors[13].clone();
+        let inputs = doc.parse_signals(&last.inputs, Kind::Input).unwrap();
+        let actual = doc.evaluate(&inputs).unwrap();
+        let signal = actual.keys().next().unwrap();
+        last.expected
+            .insert(signal.clone(), (actual[signal] ^ 1).to_string());
+        vectors.push(last);
+        for count in [1, 63, 64, 65] {
+            let bench = testbench(&doc, 12, &vectors[..count]).unwrap();
+            assert_eq!(bench.reference.len(), count);
+            assert_eq!(bench.contract.total, count);
+            assert_eq!(bench.contract.passed, count.min(64));
+            for (sample, vector) in bench.reference.iter().zip(&vectors) {
+                let inputs = doc.parse_signals(&vector.inputs, Kind::Input).unwrap();
+                assert_eq!(sample, &doc.evaluate(&inputs).unwrap());
+            }
+        }
     }
 
     #[test]

@@ -81,6 +81,10 @@ export interface Report {
   passed: number;
   total: number;
   failures: string[];
+  failure_details?: {
+    vector: number;
+    outputs: { signal: string; expected: string; actual: string }[];
+  }[];
   engine: string;
 }
 export interface Candidate {
@@ -112,7 +116,7 @@ export interface Snapshot {
   theme?: "dark" | "light";
   node_colors?: Partial<Record<Kind, string>>;
   panels: Record<string, string>;
-  diagnostics: { code: string; node: string; message: string }[];
+  diagnostics: { code: string; node: string | null; message: string }[];
 }
 export type Operation = Record<string, unknown>;
 export function inputPortNames(kind: Kind): string[] {

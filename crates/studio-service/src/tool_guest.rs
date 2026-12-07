@@ -1,6 +1,8 @@
 //! Optional Linux cgroup v2 execution through the local Docker Desktop socket.
 use std::{
     fs::{self, File},
+    io::{self, Write},
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -11,21 +13,26 @@ set -eu
 memory=$1
 quota=$2
 budget=$3
-shift 3
+tasks=$4
+shift 4
 cg=/sys/fs/cgroup
 [ -r "$cg/cgroup.controllers" ] &&
 [ "$(cat "$cg/memory.max")" = "$memory" ] &&
 [ "$(cat "$cg/memory.swap.max")" = 0 ] &&
+[ "$(cat "$cg/pids.max")" = "$tasks" ] &&
 [ "$(cat "$cg/cpu.max")" = "$quota 100000" ] || {
     echo 'Linux guest did not apply the requested cgroup v2 limits' >&2
     exit 125
 }
-"$@" &
+"$@" </dev/null &
 tool=$!
 check_limits() {
     while read -r key value; do
         if [ "$key" = oom_kill ] && [ "$value" -gt 0 ]; then exit 201; fi
     done < "$cg/memory.events"
+    while read -r key value; do
+        if [ "$key" = max ] && [ "$value" -gt 0 ]; then exit 203; fi
+    done < "$cg/pids.events"
     while read -r key value; do
         if [ "$key" = usage_usec ] && [ "$value" -ge "$budget" ]; then
             cat "$cg/cpu.stat" >&2
@@ -35,12 +42,14 @@ check_limits() {
 }
 while kill -0 "$tool" 2>/dev/null; do
     check_limits
-    sleep 0.05
+    # The host supplies ticks. A shell builtin waits without creating another
+    # Linux task when every slot in this stage is legitimately occupied.
+    IFS= read -r tick || exit 125
 done
 status=0
 wait "$tool" || status=$?
 check_limits
-exit "$status"
+[ "$status" -eq 0 ]
 "#;
 
 const DEFAULT_IMAGE: &str = "las-eda-guest:bookworm";
@@ -168,6 +177,7 @@ struct Limits {
     memory: u64,
     cpu_quota: u64,
     cpu_budget: u64,
+    tasks: u32,
 }
 
 pub(crate) fn execute(
@@ -194,6 +204,7 @@ pub(crate) fn execute(
             memory: 4 * 1024 * 1024 * 1024,
             cpu_quota: 200_000,
             cpu_budget: 45_000_000,
+            tasks: 64,
         },
     )
 }
@@ -238,6 +249,7 @@ fn run(
         .args([
             "create",
             "--pull=never",
+            "--interactive",
             "--name",
             &name,
             "--network=none",
@@ -247,7 +259,8 @@ fn run(
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
-            "--pids-limit=64",
+            "--pids-limit",
+            &limits.tasks.to_string(),
             "--ulimit",
             "fsize=67108864:67108864",
             "--ulimit",
@@ -274,6 +287,7 @@ fn run(
             &limits.memory.to_string(),
             &limits.cpu_quota.to_string(),
             &limits.cpu_budget.to_string(),
+            &limits.tasks.to_string(),
         ])
         .arg(binary)
         .args(args)
@@ -291,15 +305,20 @@ fn run(
             return Err(format!("Tool timed out before starting {log_name}"));
         }
         let log = File::create(dir.join(log_name)).map_err(|e| e.to_string())?;
+        let (mut ticks, input) = UnixStream::pair().map_err(|error| error.to_string())?;
+        ticks
+            .set_nonblocking(true)
+            .map_err(|error| error.to_string())?;
         let mut child = docker()?
-            .args(["start", "--attach", &name])
-            .stdin(Stdio::null())
+            .args(["start", "--attach", "--interactive", &name])
+            .stdin(Stdio::from(OwnedFd::from(input)))
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log)
             .spawn()
             .map_err(|e| e.to_string())?;
         crate::jobs::stage(log_name);
         let mut next_scan = Instant::now();
+        let mut next_tick = next_scan;
         loop {
             let check = (|| {
                 crate::jobs::checkpoint()?;
@@ -317,6 +336,21 @@ fn run(
                     return Err("VCD exceeds 12 MiB".into());
                 }
                 let status = child.try_wait().map_err(|e| e.to_string())?;
+                if status.is_none() && Instant::now() >= next_tick {
+                    if let Err(error) = ticks.write(b"\n") {
+                        // A full pipe already contains a tick. At shutdown the
+                        // CLI may close stdin just before publishing its status.
+                        if !matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::BrokenPipe
+                                | io::ErrorKind::ConnectionReset
+                        ) {
+                            return Err(format!("Wake Linux guest supervisor: {error}"));
+                        }
+                    }
+                    next_tick = Instant::now() + Duration::from_millis(50);
+                }
                 if status.is_some() || Instant::now() >= next_scan {
                     super::rtl_verification::check_run_artifacts(&dir)?;
                     next_scan = Instant::now() + Duration::from_millis(250);
@@ -328,6 +362,7 @@ fn run(
                     break match status.code() {
                         Some(201) => Err("Linux guest reached its kernel memory limit".into()),
                         Some(202) => Err("Linux guest exhausted its cumulative CPU budget".into()),
+                        Some(203) => Err("Linux guest reached its kernel task limit".into()),
                         Some(125) => {
                             Err("Linux guest could not start or apply cgroup v2 limits".into())
                         }
@@ -386,9 +421,35 @@ mod tests {
                     memory: 128 * 1024 * 1024,
                     cpu_quota: 10_000,
                     cpu_budget: 350_000,
+                    tasks: 64,
                 },
                 r#"(sleep 8; touch survived) & (while :; do :; done) & (while :; do :; done) & wait"#,
                 "cumulative CPU budget",
+            ),
+            (
+                "tasks",
+                Limits {
+                    memory: 128 * 1024 * 1024,
+                    cpu_quota: 100_000,
+                    cpu_budget: 45_000_000,
+                    tasks: 8,
+                },
+                r#"exec python3 -c '
+import os, subprocess, time
+if os.fork() == 0:
+    open("armed", "w").close()
+    time.sleep(2)
+    open("survived", "w").close()
+    os._exit(0)
+while not os.path.exists("armed"):
+    time.sleep(0.01)
+for _ in range(9):
+    try:
+        subprocess.Popen(["sleep", "5"])
+    except BlockingIOError:
+        break
+'"#,
+                "kernel task limit",
             ),
             (
                 "memory",
@@ -396,6 +457,7 @@ mod tests {
                     memory: 64 * 1024 * 1024,
                     cpu_quota: 100_000,
                     cpu_budget: 45_000_000,
+                    tasks: 64,
                 },
                 r#"(sleep 8; touch survived) & python3 -c 'import os, time; os.fork(); a = bytearray(42*1024*1024); time.sleep(20)' & wait"#,
                 "kernel memory limit",
@@ -419,6 +481,11 @@ mod tests {
             );
             assert!(super::super::rtl_verification::log(&dir, "group.log").contains("ready"));
             assert!(!dir.join("survived").exists());
+            if name == "tasks" {
+                assert!(dir.join("armed").exists());
+                std::thread::sleep(Duration::from_secs(2));
+                assert!(!dir.join("survived").exists());
+            }
             if name == "cpu" {
                 let log = crate::rtl_verification::log(&dir, "group.log");
                 assert!(
@@ -428,6 +495,27 @@ mod tests {
                     "{log}"
                 );
             }
+        }
+        // Filling the limit without a rejected creation is valid. The
+        // supervisor must not consume a temporary slot for its own timer.
+        for (script, success) in [("sleep 0.3 & wait", true), ("exit 203", false)] {
+            assert_eq!(
+                run(
+                    Path::new("/bin/sh"),
+                    &["-c", script],
+                    &root,
+                    "status.log",
+                    Instant::now() + Duration::from_secs(15),
+                    Limits {
+                        memory: 128 * 1024 * 1024,
+                        cpu_quota: 100_000,
+                        cpu_budget: 45_000_000,
+                        tasks: 3
+                    },
+                )
+                .unwrap(),
+                success
+            );
         }
         let service = crate::Service::open(&root).unwrap();
         let setting = |service: &crate::Service, method: &str, args| {
@@ -462,9 +550,18 @@ mod tests {
             assert_eq!(result["success"], true, "{result}");
             if method == "verify.rtl" {
                 assert_eq!(result["rtl_passed"], 320);
+            } else {
+                let netlist =
+                    Path::new(result["artifact_directory"].as_str().unwrap()).join("netlist.json");
+                let json: serde_json::Value =
+                    serde_json::from_slice(&fs::read(netlist).unwrap()).unwrap();
+                assert!(!json["modules"]["las_ALU32"]["cells"]
+                    .as_object()
+                    .unwrap()
+                    .is_empty());
             }
         }
-        for name in ["cpu", "memory"] {
+        for name in ["cpu", "memory", "tasks"] {
             assert!(!root.join(name).join("survived").exists());
         }
         drop(service);

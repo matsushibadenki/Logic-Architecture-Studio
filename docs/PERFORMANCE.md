@@ -778,3 +778,25 @@ word offsets once, then each word holds the same signal bit across up to
 64 vectors. The input and output name maps are reused across the run.
 Smaller verification requests use the scalar evaluator. Saved waveform
 stimuli and clocked simulation continue to evaluate samples in order.
+
+### Preparing an external RTL verification run
+
+On 2026-12-01, macOS M4 release builds prepared the same 2,000-node
+gate chain and 320 alternating vectors used in the benchmark above.
+The timed region covered the Rust contract check, construction of the
+RTL testbench text and collection of the Rust reference outputs.
+Serialization, filesystem I/O, compiler startup and simulator runtime
+were outside the timed region.
+
+| Run order | Previous preparation | Shared evaluation |
+| --- | ---: | ---: |
+| Previous, then updated | 11,648.972 ms | 7.880 ms |
+| Updated, then previous | 10,137.699 ms | 7.964 ms |
+
+Each cell is the median of five preparations after one warmup. The four
+runs used the two prebuilt binaries in sequence. The earlier path
+evaluated the contract in batches, then parsed each input and rebuilt the
+circuit evaluation plan for every reference row. The new path takes the
+parsed input bits and actual output bits from the same evaluation that
+checks the expectations. The generated testbench, serialized reference
+outputs and contract report matched byte for byte across the two builds.

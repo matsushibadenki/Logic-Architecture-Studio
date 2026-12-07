@@ -12,13 +12,13 @@ impl ToolCgroup {
     pub(crate) fn configured() -> Result<Option<Self>, String> {
         std::env::var_os("LAS_EDA_CGROUP")
             .map(|parent| {
-                Self::create(Path::new(&parent), 4 * 1024 * 1024 * 1024, 200_000)
+                Self::create(Path::new(&parent), 4 * 1024 * 1024 * 1024, 200_000, 64)
                     .map_err(|error| format!("Configure EDA cgroup: {error}"))
             })
             .transpose()
     }
 
-    fn create(parent: &Path, memory_bytes: u64, cpu_micros: u64) -> io::Result<Self> {
+    fn create(parent: &Path, memory_bytes: u64, cpu_micros: u64, tasks: u32) -> io::Result<Self> {
         let parent = parent.canonicalize()?;
         if !parent.join("cgroup.controllers").is_file() {
             return Err(io::Error::other("Expected a delegated cgroup v2 directory"));
@@ -30,11 +30,17 @@ impl ToolCgroup {
         let group = Self(path);
         for (name, value) in [
             ("cpu.max", format!("{cpu_micros} 100000")),
+            ("pids.max", tasks.to_string()),
             ("memory.max", memory_bytes.to_string()),
             ("memory.swap.max", "0".into()),
             ("memory.oom.group", "1".into()),
         ] {
-            group.write(name, value.as_bytes())?;
+            group.write(name, value.as_bytes()).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Set {name} in delegated cgroup: {error}"),
+                )
+            })?;
         }
         // Validate cleanup permissions before admitting any child.
         group.kill()?;
@@ -73,6 +79,9 @@ impl ToolCgroup {
         if read("memory.events", "oom")? > 0 {
             return Err("Tool cgroup reached its kernel memory limit".into());
         }
+        if read("pids.events", "max")? > 0 {
+            return Err("Tool cgroup reached its kernel task limit".into());
+        }
         if read("cpu.stat", "usage_usec")? >= cpu_budget_micros {
             return Err("Tool cgroup exhausted its cumulative CPU budget".into());
         }
@@ -95,6 +104,11 @@ impl ToolCgroup {
 
 impl Drop for ToolCgroup {
     fn drop(&mut self) {
+        // Empty groups (including partially configured ones) can be removed
+        // even when the delegation did not grant access to cgroup.kill.
+        if fs::remove_dir(&self.0).is_ok() {
+            return;
+        }
         if let Err(error) = self.kill().and_then(|()| {
             for _ in 0..100 {
                 match fs::remove_dir(&self.0) {
@@ -120,6 +134,17 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn incomplete_delegation_cleans_up_unstarted_stage() {
+        let root = std::env::temp_dir().join(format!("las-cgroup-setup-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("cgroup.controllers"), "cpu memory").unwrap();
+        assert!(ToolCgroup::create(&root, 1024, 10_000, 4).is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_file(root.join("cgroup.controllers")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     #[ignore = "Requires delegated Linux cgroup v2, Python 3, Icarus Verilog and Yosys"]
     fn kernel_group_limits_and_eda_rerun() {
         let parent = PathBuf::from(std::env::var_os("LAS_EDA_CGROUP").unwrap());
@@ -134,7 +159,7 @@ mod tests {
             }
         };
 
-        let cpu = ToolCgroup::create(&parent, 64 * 1024 * 1024, 10_000).unwrap();
+        let cpu = ToolCgroup::create(&parent, 64 * 1024 * 1024, 10_000, 64).unwrap();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "(while :; do :; done) & wait"]);
         cpu.attach(&mut command).unwrap();
@@ -146,7 +171,30 @@ mod tests {
         wait(&mut || cpu.counter("cgroup.events", "populated").unwrap() == 0);
         drop(cpu);
 
-        let memory = ToolCgroup::create(&parent, 48 * 1024 * 1024, 200_000).unwrap();
+        let tasks = ToolCgroup::create(&parent, 128 * 1024 * 1024, 100_000, 4).unwrap();
+        let mut command = Command::new("python3");
+        command.args([
+            "-c",
+            r#"
+import subprocess
+for _ in range(5):
+    try:
+        subprocess.Popen(["sleep", "10"])
+    except BlockingIOError:
+        break
+"#,
+        ]);
+        tasks.attach(&mut command).unwrap();
+        let mut child = command.spawn().unwrap();
+        wait(&mut || tasks.counter("pids.events", "max").unwrap() > 0);
+        // The tool handled EAGAIN and can even exit successfully.
+        assert!(child.wait().unwrap().success());
+        assert!(tasks.check(u64::MAX).unwrap_err().contains("task limit"));
+        tasks.kill().unwrap();
+        wait(&mut || tasks.counter("cgroup.events", "populated").unwrap() == 0);
+        drop(tasks);
+
+        let memory = ToolCgroup::create(&parent, 48 * 1024 * 1024, 200_000, 64).unwrap();
         let mut command = Command::new("/bin/sh");
         command.args([
             "-c",

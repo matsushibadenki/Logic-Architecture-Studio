@@ -130,10 +130,40 @@ export default function Preferences() {
           role="tablist"
           aria-label={t("preferences")}
           aria-orientation="vertical"
+          onKeyDown={(event) => {
+            const tabs = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                '[role="tab"]',
+              ),
+            );
+            const current = tabs.indexOf(event.target as HTMLButtonElement);
+            if (current < 0) return;
+            let next: number;
+            switch (event.key) {
+              case "ArrowDown":
+                next = (current + 1) % tabs.length;
+                break;
+              case "ArrowUp":
+                next = (current + tabs.length - 1) % tabs.length;
+                break;
+              case "Home":
+                next = 0;
+                break;
+              case "End":
+                next = tabs.length - 1;
+                break;
+              default:
+                return;
+            }
+            event.preventDefault();
+            tabs[next].focus();
+            tabs[next].click();
+          }}
         >
           <button
             role="tab"
             id="appearance-tab"
+            tabIndex={tab === "appearance" ? 0 : -1}
             aria-selected={tab === "appearance"}
             onClick={() => setTab("appearance")}
             aria-controls="appearance-panel"
@@ -145,6 +175,7 @@ export default function Preferences() {
           <button
             role="tab"
             id="mcp-tab"
+            tabIndex={tab === "mcp" ? 0 : -1}
             aria-selected={tab === "mcp"}
             aria-controls="mcp-panel"
             className="preferences-tab"
@@ -156,6 +187,7 @@ export default function Preferences() {
           <button
             role="tab"
             id="models-tab"
+            tabIndex={tab === "models" ? 0 : -1}
             aria-selected={tab === "models"}
             aria-controls="models-panel"
             className="preferences-tab"
@@ -168,6 +200,7 @@ export default function Preferences() {
             <button
               role="tab"
               id="eda-tab"
+              tabIndex={tab === "eda" ? 0 : -1}
               aria-selected={tab === "eda"}
               aria-controls="eda-panel"
               className="preferences-tab"

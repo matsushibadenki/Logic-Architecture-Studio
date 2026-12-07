@@ -3,17 +3,15 @@ import { EdaJobStatus, useEdaJob } from "./EdaJob";
 import { useEffect, useId, useState } from "react";
 import {
   CheckCircle2,
-  Clock3,
   AlertCircle,
   Play,
-  RefreshCw,
-  ArrowUpRight,
   GitCompareArrows,
 } from "lucide-react";
-import { action, rpc, select } from "../store";
+import { rpc } from "../store";
 import { translation } from "../i18n";
 import type { Snapshot } from "../types";
 import { Hint, IconButton } from "./ui";
+import { VerificationReport } from "./VerificationReport";
 import { Simulation } from "./Simulation";
 import { Netlist } from "./Netlist";
 import { PatchDiff, type PatchPreview } from "./PatchDiff";
@@ -167,7 +165,13 @@ export function Results({
     log: string;
     success: boolean;
   } | null>(null);
-  const r = snapshot.report;
+  const tabsId = useId();
+  const panelProps = {
+    role: "tabpanel",
+    id: `${tabsId}-${tab}-panel`,
+    "aria-labelledby": `${tabsId}-${tab}`,
+    tabIndex: 0,
+  };
   const job = useEdaJob();
   useEffect(() => {
     if (tab === "tools")
@@ -177,12 +181,27 @@ export function Results({
   }, [tab]);
   return (
     <div className="results-content">
-      <div className="result-tabs" role="tablist">
+      <div className="result-tabs" role="tablist" aria-label={t("results")}>
         {(["verification", "history", "simulation", "tools"] as const).map(
-          (x) => (
+          (x, index, tabs) => (
             <button
               role="tab"
+              id={`${tabsId}-${x}`}
+              aria-controls={tab === x ? `${tabsId}-${x}-panel` : undefined}
               aria-selected={tab === x}
+              tabIndex={tab === x ? 0 : -1}
+              onKeyDown={(event) => {
+                const next = {
+                  ArrowRight: (index + 1) % tabs.length,
+                  ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                  Home: 0,
+                  End: tabs.length - 1,
+                }[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                setTab(tabs[next]);
+                document.getElementById(`${tabsId}-${tabs[next]}`)?.focus();
+              }}
               key={x}
               onClick={() => setTab(x)}
             >
@@ -193,95 +212,14 @@ export function Results({
             </button>
           ),
         )}
-        <span className="toolbar-spacer" />
-        <Hint text={t("contract")} />
       </div>
-      {tab === "verification" ? (
-        <div className="verification-content">
-          {r ? (
-            <>
-              {r.revision !== snapshot.revision && (
-                <div className="stale-banner" role="status">
-                  <strong>{t("staleResults")}</strong>
-                  <button
-                    disabled={busy}
-                    onClick={() => void action("verify.run_tests")}
-                  >
-                    <RefreshCw size={14} />
-                    {t("rerun")}
-                  </button>
-                </div>
-              )}
-              <div
-                className={`report-summary ${r.revision !== snapshot.revision ? "stale-data" : ""}`}
-              >
-                {r.passed === r.total ? (
-                  <CheckCircle2 size={22} className="success" />
-                ) : (
-                  <AlertCircle size={22} className="warning" />
-                )}
-                <strong>{t(r.passed === r.total ? "passed" : "failed")}</strong>
-                <code>
-                  {r.passed} / {r.total}
-                </code>
-                <span>{t("tests")}</span>
-                <span
-                  className={`freshness ${r.revision === snapshot.revision ? "" : "warning"}`}
-                >
-                  {t(r.revision === snapshot.revision ? "current" : "stale")} ·
-                  r{r.revision}
-                </span>
-                <button
-                  className="text-button"
-                  disabled={busy}
-                  onClick={() => void action("verify.run_tests")}
-                >
-                  <RefreshCw size={13} />
-                  {t("run")}
-                </button>
-              </div>
-              <div className="report-engine">
-                {t("behavioral")} · Rust · ALU / explicit vectors
-              </div>
-              {r.failures.length ? (
-                <pre className="failure-log">{r.failures.join("\n")}</pre>
-              ) : null}
-            </>
-          ) : (
-            <div className="not-run">
-              <Clock3 size={23} />
-              <div>
-                <strong>{t("notRun")}</strong>
-                <small>
-                  {t("behavioral")} · {snapshot.document.name}
-                </small>
-              </div>
-              <button
-                className="text-button"
-                disabled={busy}
-                onClick={() => void action("verify.run_tests")}
-              >
-                <Play size={13} />
-                {t("run")}
-              </button>
-            </div>
-          )}
-          {snapshot.diagnostics.length ? (
-            <div className="diagnostics">
-              {snapshot.diagnostics.map((d, i) => (
-                <button key={i} onClick={() => void select(d.node)}>
-                  <AlertCircle size={13} />
-                  <code>{d.message}</code>
-                  <span>{t("issues")}</span>
-                  <ArrowUpRight size={12} />
-                </button>
-              ))}
-            </div>
-          ) : null}
+      {tab === "verification" && (
+        <div {...panelProps}>
+          <VerificationReport snapshot={snapshot} busy={busy} />
         </div>
-      ) : null}
+      )}
       {tab === "history" ? (
-        <div className="history-list">
+        <div {...panelProps} className="history-list">
           {snapshot.revision > 0 && (
             <RevisionComparison
               key={snapshot.revision}
@@ -303,9 +241,13 @@ export function Results({
         </div>
       ) : null}
       {tab === "tools" ? (
-        <div className="tool-list">
+        <div {...panelProps} className="tool-list">
           <EdaJobStatus state={job} locale={snapshot.locale} />
-          <RtlImport key={snapshot.revision} revision={snapshot.revision} t={t} />
+          <RtlImport
+            key={snapshot.revision}
+            revision={snapshot.revision}
+            t={t}
+          />
           {tools.map((tool) => (
             <div key={tool.name}>
               <span
@@ -454,7 +396,9 @@ export function Results({
         </div>
       ) : null}
       {tab === "simulation" ? (
-        <Simulation snapshot={snapshot} busy={busy} />
+        <div {...panelProps}>
+          <Simulation snapshot={snapshot} busy={busy} />
+        </div>
       ) : null}
     </div>
   );

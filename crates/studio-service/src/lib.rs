@@ -15,6 +15,7 @@ mod routes;
 mod rtl_stimuli;
 mod rtl_verification;
 mod simulation;
+mod tool_process;
 #[cfg(target_os = "linux")]
 mod tool_cgroup;
 #[cfg(target_os = "macos")]

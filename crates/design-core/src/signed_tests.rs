@@ -153,3 +153,30 @@ fn incompatible_constant_type_change_does_not_mutate_document() {
     let typed = doc.set_signed("limit", true).unwrap();
     assert_eq!(typed.node("limit").unwrap().decimal(255), "-1");
 }
+
+#[test]
+fn verification_details_preserve_signed_64_bit_values_and_legacy_reports() {
+    let mut doc = Document::demo().set_signed("result", true).unwrap();
+    for node in &mut doc.nodes {
+        if node.id != "op" {
+            node.width = 64;
+        }
+    }
+    let vector: TestVector = serde_json::from_value(json!({
+        "inputs":{"a":"9223372036854775807","b":"1","op":"0"},
+        "expected":{"result":"-1"}
+    }))
+    .unwrap();
+    let report = verify(&doc, 6, &vec![vector; 65]).unwrap();
+    assert_eq!(report.passed, 0);
+    assert_eq!(report.failure_details.len(), 20);
+    let last = &report.failure_details[19];
+    assert_eq!(last.vector, 19);
+    assert_eq!(last.outputs[0].expected, "-1");
+    assert_eq!(last.outputs[0].actual, "-9223372036854775808");
+    let mut old = serde_json::to_value(&report).unwrap();
+    old.as_object_mut().unwrap().remove("failure_details");
+    let loaded: TestReport = serde_json::from_value(old).unwrap();
+    assert_eq!(loaded.failures, report.failures);
+    assert!(loaded.failure_details.is_empty());
+}

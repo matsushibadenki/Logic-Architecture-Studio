@@ -125,11 +125,24 @@ pub struct TestVector {
     pub expected: BTreeMap<String, String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputMismatch {
+    pub signal: String,
+    pub expected: String,
+    pub actual: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VectorFailure {
+    pub vector: usize,
+    pub outputs: Vec<OutputMismatch>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TestReport {
     pub revision: u64,
     pub passed: usize,
     pub total: usize,
     pub failures: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failure_details: Vec<VectorFailure>,
     pub engine: String,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1179,9 +1192,21 @@ pub fn alu_vectors(doc: &Document) -> Result<Vec<TestVector>, String> {
     Ok(vectors)
 }
 pub fn verify(doc: &Document, rev: u64, vectors: &[TestVector]) -> Result<TestReport, String> {
+    verify_with_samples(doc, rev, vectors, |_, _, _| Ok(()))
+}
+
+/// Evaluate independent vectors and visit their parsed input bits and actual
+/// output bits in vector order. A visitor error aborts the suite. Callers that
+/// publish samples must wait for the complete report before doing so.
+pub fn verify_with_samples(
+    doc: &Document,
+    rev: u64,
+    vectors: &[TestVector],
+    mut visit: impl FnMut(usize, &BTreeMap<String, u64>, BTreeMap<String, u64>) -> Result<(), String>,
+) -> Result<TestReport, String> {
     if doc.has_modules() {
         doc.validate(true)?;
-        return verify(&doc.flatten()?, rev, vectors);
+        return verify_with_samples(&doc.flatten()?, rev, vectors, visit);
     }
     let plan = evaluation::EvaluationPlan::combinational(doc)?;
     if vectors.is_empty() || vectors.len() > 4096 {
@@ -1191,6 +1216,7 @@ pub fn verify(doc: &Document, rev: u64, vectors: &[TestVector]) -> Result<TestRe
     let outputs = doc.signal_ports(Kind::Output);
     let mut packed = (vectors.len() >= 64).then(|| plan.packed());
     let mut failures = vec![];
+    let mut failure_details = vec![];
     let mut passed = 0;
     for (batch, chunk) in vectors.chunks(64).enumerate() {
         let mut parsed = Vec::with_capacity(chunk.len());
@@ -1214,13 +1240,30 @@ pub fn verify(doc: &Document, rev: u64, vectors: &[TestVector]) -> Result<TestRe
                 .map(|values| plan.outputs(values))
                 .collect::<Result<_, _>>()?,
         };
-        for (lane, (expected, actual)) in expectations.iter().zip(&actual).enumerate() {
-            if actual == expected {
+        for (lane, (expected, actual)) in expectations.iter().zip(actual).enumerate() {
+            let i = batch * 64 + lane;
+            if &actual == expected {
                 passed += 1;
             } else if failures.len() < 20 {
-                let i = batch * 64 + lane;
+                let mut mismatches = Vec::new();
+                for (signal, expected_bits) in expected {
+                    let actual_bits = actual[signal];
+                    if *expected_bits != actual_bits {
+                        let port = outputs[signal.as_str()];
+                        mismatches.push(OutputMismatch {
+                            signal: signal.clone(),
+                            expected: port.decimal(*expected_bits),
+                            actual: port.decimal(actual_bits),
+                        });
+                    }
+                }
+                failure_details.push(VectorFailure {
+                    vector: i,
+                    outputs: mismatches,
+                });
                 failures.push(format!("Vector {i}: expected {expected:?}, got {actual:?}"));
             }
+            visit(i, &parsed[lane], actual)?;
         }
     }
     Ok(TestReport {
@@ -1228,6 +1271,7 @@ pub fn verify(doc: &Document, rev: u64, vectors: &[TestVector]) -> Result<TestRe
         passed,
         total: vectors.len(),
         failures,
+        failure_details,
         engine: "Rust behavioral evaluator • ALU contract / supplied vectors (not formal proof)"
             .into(),
     })
