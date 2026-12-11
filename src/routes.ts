@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { rpc } from "./store";
 import type { Snapshot } from "./types";
 
-type Paths = Record<string, { points: [number, number][]; blocked: boolean }>;
+type Paths = Record<
+  string,
+  {
+    points: [number, number][];
+    junctions?: [number, number][];
+    blocked: boolean;
+  }
+>;
 type Drag = { ids: string[]; revision: number; dx: number; dy: number } | null;
 // Rust owns routing in both renderers. Coalesce rapid pointer moves: at most
 // one request in flight, then process only the latest preview. Stale replies

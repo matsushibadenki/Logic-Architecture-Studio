@@ -387,6 +387,56 @@ fn gate_mode_invalidates_geometry_without_moving_ports_or_losing_updates() {
 }
 
 #[test]
+fn schematic_register_shows_shared_controls_and_keeps_the_data_ports() {
+    let doc: Document = serde_json::from_value(serde_json::json!({
+        "name":"Latch", "nodes":[
+            {"id":"data","name":"data","kind":"input","width":1,"x":0,"y":0},
+            {"id":"ff","name":"ff","kind":"register","width":1,"x":360,"y":0},
+            {"id":"out","name":"out","kind":"output","width":1,"x":720,"y":0}
+        ], "edges":[
+            {"id":"d","from":"data","to":"ff","port":"d"},
+            {"id":"q","from":"ff","to":"out","port":"a"}
+        ]
+    }))
+    .unwrap();
+    let mut cache = RetainedProjection::new(&doc).unwrap();
+    let graph = cache.document().clone();
+    cache.set_gate_symbols(true);
+    cache.set_hide_gate_frames(true);
+    assert_eq!(cache.document(), &graph);
+    assert_eq!(
+        cache.labels["data"].gate,
+        Some(unge_render::GateSymbol::Input)
+    );
+    assert_eq!(
+        cache.labels["out"].gate,
+        Some(unge_render::GateSymbol::Output)
+    );
+    let view = Viewport {
+        origin: [-30., -30.],
+        size: [1400., 700.],
+        zoom: 0.5,
+    };
+    for theme in [Theme::Light, Theme::Dark] {
+        let scene = cache
+            .index
+            .scene_with_theme(
+                view,
+                &Default::default(),
+                &Default::default(),
+                &cache.labels,
+                Locale::En,
+                theme,
+            )
+            .unwrap();
+        assert_eq!(scene.visible_edges, 2);
+        for pin in ["D", "Q", "CLK", "RST"] {
+            assert!(scene.labels.iter().any(|label| label.text == pin));
+        }
+    }
+}
+
+#[test]
 fn light_overview_gates_have_no_filled_tile_even_when_selected() {
     let doc: Document = serde_json::from_value(serde_json::json!({
         "name":"GateOutline", "nodes":[{"id":"g","name":"NOR","kind":"nor","width":1,"x":0,"y":0}], "edges":[]

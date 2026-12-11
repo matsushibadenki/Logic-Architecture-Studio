@@ -1740,6 +1740,10 @@ td small {
   opacity: 1;
   stroke-linecap: round;
 }
+.rich-circuit .wire-junction {
+  fill: var(--node-tone);
+  pointer-events: none;
+}
 .rich-circuit .wire.highlighted .wire-core,
 .rich-circuit .wire:hover .wire-core {
   opacity: 1;
@@ -2300,7 +2304,7 @@ html.toolbar-document,
   .circuit-node
   > :not(.node-body):not(.selection-halo):not(.node-overview-symbol):not(
     .port
-  ):not(title):not(.node-gate-overview):not(.node-selection-corners) {
+  ):not(title):not(.node-gate-overview):not(.node-selection-corners):not(.schematic-hit-area) {
   display: none;
 }
 .rich-circuit.tiny .node-body {
@@ -2653,6 +2657,15 @@ html.toolbar-document,
 .rich-circuit .node-gate,
 .rich-circuit .node-gate-overview {
   pointer-events: none;
+}
+.rich-circuit .schematic-hit-area {
+  fill: transparent;
+  pointer-events: all;
+}
+.rich-circuit .schematic-pin-labels {
+  fill: var(--color-node-text);
+  stroke: none;
+  font: 700 14px var(--font-mono);
 }
 .rich-circuit .gate-node .port text {
   transform: translateY(-20px);
@@ -3419,7 +3432,10 @@ html.toolbar-document,
 .rich-circuit .wire[data-fanin="traced"] .wire-core {
   stroke: var(--color-warning);
 }
-.rich-circuit .wire[data-fanin="outside"] .wire-core {
+.rich-circuit .wire[data-fanin="traced"] .wire-junction {
+  fill: var(--color-warning);
+}
+.rich-circuit .wire[data-fanin="outside"] :is(.wire-core, .wire-junction) {
   opacity: 0.32;
 }
 .fanin-instance {

@@ -24,6 +24,8 @@ pub struct Link {
 pub struct Route {
     pub points: Vec<Point>,
     pub bridges: Vec<Point>,
+    /// Points with at least three connected directions on the same source net.
+    pub junctions: Vec<Point>,
     /// Overlapping/covered ports or exhausted search: show endpoint warnings,
     /// never a misleading line through an obstacle.
     pub blocked: bool,
@@ -303,8 +305,8 @@ impl Router {
         });
         let mut last_source = None;
         let mut scratch = DetourScratch::default();
-        links
-            .into_iter()
+        let mut routes: BTreeMap<_, _> = links
+            .iter()
             .map(|link| {
                 // Only the immutable obstacle index participates in this check.
                 // Branches from the same anchor can share the result.
@@ -318,9 +320,32 @@ impl Router {
                         clear
                     }
                 };
-                (link.id, self.route(link, a, source_clear, &mut scratch))
+                (link.id, self.route(*link, a, source_clear, &mut scratch))
             })
-            .collect()
+            .collect();
+        let mut checked = HashSet::new();
+        for link in links {
+            routes.get_mut(&link.id).unwrap().junctions.retain(|&p| {
+                let key = p.map(|v| if v == 0. { 0 } else { v.to_bits() });
+                checked.insert((link.source, key)) && self.is_junction(link.source, p)
+            });
+        }
+        routes
+    }
+
+    fn is_junction(&self, net: (u128, usize), p: Point) -> bool {
+        let mut directions = 0_u8;
+        self.wires.any_intersection(bounds(p, p), |i| {
+            let segment = self.segments[i];
+            if segment.terminal || segment.net != net {
+                return false;
+            }
+            let axis = usize::from(segment.a[0] == segment.b[0]);
+            directions |= u8::from(segment.a[axis].min(segment.b[axis]) < p[axis]) << (axis * 2);
+            directions |=
+                u8::from(segment.a[axis].max(segment.b[axis]) > p[axis]) << (axis * 2 + 1);
+            directions.count_ones() >= 3
+        })
     }
     fn route(
         &mut self,
@@ -385,14 +410,20 @@ impl Router {
         path.push(l.end);
         let points = simplify(path);
         let mut bridges = Vec::new();
+        let mut junctions = Vec::new();
         for s in points.windows(2) {
             for i in self.wires.query(bounds(s[0], s[1])) {
                 let old = self.segments[i];
-                if old.net != l.source {
-                    if let Some(p) = cross(s[0], s[1], old.a, old.b) {
-                        if !bridges.contains(&p) {
-                            bridges.push(p);
-                        }
+                let marks = if old.net != l.source {
+                    &mut bridges
+                } else if old.terminal {
+                    continue;
+                } else {
+                    &mut junctions
+                };
+                if let Some(p) = cross(s[0], s[1], old.a, old.b) {
+                    if !marks.contains(&p) {
+                        marks.push(p);
                     }
                 }
             }
@@ -409,6 +440,7 @@ impl Router {
         Route {
             points,
             bridges,
+            junctions,
             blocked: false,
         }
     }
@@ -727,13 +759,63 @@ mod tests {
         let r = Route {
             points: vec![[0., 50.], [100., 50.]],
             bridges: vec![[50., 50.]],
-            blocked: false,
+            ..Route::default()
         };
         let p = r.display_points();
         assert!(p.iter().any(|p| p[1] > 55.));
         assert!(!p
             .windows(2)
             .any(|s| s[0][1] == 50. && s[1][1] == 50. && s[0][0] < 50. && s[1][0] > 50.));
+    }
+
+    #[test]
+    fn fanout_marks_connected_points_once_and_follows_moves() {
+        let links = [
+            Link {
+                id: 1,
+                source: (10, 0),
+                target: (11, 0),
+                start: [0., 0.],
+                end: [250., 0.],
+            },
+            Link {
+                id: 2,
+                source: (10, 0),
+                target: (12, 0),
+                start: [0., 0.],
+                end: [200., 80.],
+            },
+            Link {
+                id: 3,
+                source: (10, 0),
+                target: (13, 0),
+                start: [0., 0.],
+                end: [200., -80.],
+            },
+        ];
+        let collect = |links: &[Link]| {
+            let mut points: Vec<_> = Router::new(Vec::new())
+                .route_all(links)
+                .into_values()
+                .flat_map(|route| route.junctions)
+                .collect();
+            points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+            points
+        };
+        assert_eq!(collect(&links), [[100., 0.]]);
+        let mut moved = links;
+        moved[1].end[0] = 240.;
+        assert_eq!(collect(&moved), [[100., 0.], [120., 0.]]);
+        assert!(collect(&links[..1]).is_empty());
+        let separate = Link {
+            id: 4,
+            source: (14, 0),
+            start: [200., 80.],
+            end: [270., -80.],
+            ..links[1]
+        };
+        let routes = Router::new(Vec::new()).route_all(&[links[0], separate]);
+        assert!(routes.values().all(|route| route.junctions.is_empty()));
     }
     #[test]
     fn nonplanar_nets_use_bridges_without_collinear_sharing() {

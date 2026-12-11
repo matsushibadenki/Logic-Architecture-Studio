@@ -101,7 +101,7 @@ pub fn execute(service: &Service, args: Value) -> Result<Value, String> {
             let route = &routes[&id("edge", &e.id)];
             (
                 &e.id,
-                json!({"points":route.display_points(),"blocked":route.blocked}),
+                json!({"points":route.display_points(),"junctions":route.junctions,"blocked":route.blocked}),
             )
         })
         .collect();

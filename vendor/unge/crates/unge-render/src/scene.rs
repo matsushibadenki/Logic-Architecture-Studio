@@ -74,6 +74,7 @@ struct RenderNode {
 struct RenderEdge {
     points: Vec<[f32; 2]>,
     bridges: Vec<[f32; 2]>,
+    junctions: Vec<[f32; 2]>,
     blocked: bool,
     bounds: Rect,
     source_type: String,
@@ -116,6 +117,7 @@ impl RenderEdge {
         Some(Self {
             points: points.to_vec(),
             bridges: Vec::new(),
+            junctions: Vec::new(),
             blocked: false,
             bounds: route_bounds(&points),
             source_type: from.type_id.clone(),
@@ -137,6 +139,7 @@ struct CachedNode {
 struct CachedEdge {
     points: Vec<[f32; 2]>,
     bridges: Vec<[f32; 2]>,
+    junctions: Vec<[f32; 2]>,
     zoom: f32,
     color: [f32; 4],
     width: u8,
@@ -384,6 +387,7 @@ impl SceneIndex {
                 edge.bounds = bounds;
                 edge.points = route.points;
                 edge.bridges = route.bridges;
+                edge.junctions = route.junctions;
                 edge.blocked = route.blocked;
                 (id, bounds)
             })
@@ -778,10 +782,17 @@ impl SceneIndex {
         let stroke_width = wire_width(viewport.zoom);
         let mut edge_cache = self.edge_cache.borrow_mut();
         for (id, edge, preview_route) in edges {
-            let (points, bridges, blocked) = preview_route
-                .map_or((&edge.points, &edge.bridges, edge.blocked), |route| {
-                    (&route.points, &route.bridges, route.blocked)
-                });
+            let (points, bridges, junctions, blocked) = preview_route.map_or(
+                (&edge.points, &edge.bridges, &edge.junctions, edge.blocked),
+                |route| {
+                    (
+                        &route.points,
+                        &route.bridges,
+                        &route.junctions,
+                        route.blocked,
+                    )
+                },
+            );
             if preview_route.is_none() && !edge.bounds.intersects(cable_area) {
                 continue;
             }
@@ -846,6 +857,7 @@ impl SceneIndex {
             if let Some(cached) = edge_cache.get(&id).filter(|c| {
                 c.points == *points
                     && c.bridges == *bridges
+                    && c.junctions == *junctions
                     && c.zoom == viewport.zoom
                     && c.color == color
                     && c.width == width
@@ -861,7 +873,7 @@ impl SceneIndex {
                     bridged = studio_routing::Route {
                         points: points.clone(),
                         bridges: bridges.clone(),
-                        blocked,
+                        ..Default::default()
                     }
                     .display_points();
                     &bridged
@@ -873,11 +885,25 @@ impl SceneIndex {
                             .push(Quad::stroke(segment[0], segment[1], color, stroke_width));
                     }
                 }
+                let radius = (stroke_width * 1.35).max(2.5 / viewport.zoom);
+                for &[x, y] in junctions {
+                    scene.quads.push(Quad::rectangle(
+                        Rect {
+                            x: x - radius,
+                            y: y - radius,
+                            width: 2.0 * radius,
+                            height: 2.0 * radius,
+                        },
+                        color,
+                        radius,
+                    ));
+                }
                 edge_cache.insert(
                     id,
                     CachedEdge {
                         points: points.clone(),
                         bridges: bridges.clone(),
+                        junctions: junctions.clone(),
                         zoom: viewport.zoom,
                         color,
                         width,
@@ -1120,7 +1146,7 @@ impl SceneIndex {
                         gate,
                         rect,
                         bounds,
-                        node.inputs,
+                        (node.inputs, node.outputs),
                         tone,
                         stroke,
                     );
@@ -1260,11 +1286,13 @@ impl SceneIndex {
                 let state = labels.and_then(|l| l.state.as_ref());
                 let gate = labels.and_then(|l| l.gate);
                 if let Some(gate) = gate {
+                    let is_register = gate == crate::GateSymbol::Register;
+                    let size = if is_register { 128. } else { 100. };
                     let bounds = Rect {
-                        x: rect.x + rect.width * 0.5 - 50.0,
-                        y: rect.y + rect.height * 0.5 - 50.0,
-                        width: 100.0,
-                        height: 100.0,
+                        x: rect.x + (rect.width - size) * 0.5,
+                        y: rect.y + (rect.height - size) * 0.5,
+                        width: size,
+                        height: size,
                     };
                     let stroke = wire_width(viewport.zoom);
                     draw_gate(&mut scene.quads, gate, bounds, tone, stroke);
@@ -1273,10 +1301,35 @@ impl SceneIndex {
                         gate,
                         rect,
                         bounds,
-                        node.inputs,
+                        (node.inputs, node.outputs),
                         tone,
                         stroke,
                     );
+                    if is_register && viewport.zoom >= 0.40 {
+                        let scale = size / 100.;
+                        for (text, x, y, width) in [
+                            ("D", 21., 23., 21.),
+                            ("Q", 59., 23., 20.),
+                            ("CLK", 30., 51., 40.),
+                            ("RST", 30., 70., 40.),
+                        ] {
+                            scene.labels.push(TextLabel {
+                                text: text.into(),
+                                rect: Rect {
+                                    x: bounds.x + x * scale,
+                                    y: bounds.y + y * scale,
+                                    width: width * scale,
+                                    height: 18. * scale,
+                                },
+                                font_size: 14. * scale,
+                                right_aligned: false,
+                                centered: true,
+                                bold: true,
+                                color: palette.text.linear(),
+                                after_quad: scene.quads.len(),
+                            });
+                        }
+                    }
                 }
                 if has_symbol && state.is_none() && gate.is_none() {
                     let center = rect.x + rect.width * 0.5;
@@ -1695,13 +1748,15 @@ fn draw_gate_leads(
     gate: crate::GateSymbol,
     rect: Rect,
     bounds: Rect,
-    inputs: usize,
+    (inputs, outputs): (usize, usize),
     color: [f32; 4],
     width: f32,
 ) {
     for i in 0..inputs {
         let anchor = port_anchor(rect, i, inputs, false);
-        let y = if inputs == 1 {
+        let y = if gate == crate::GateSymbol::Register {
+            32.0
+        } else if inputs == 1 {
             50.0
         } else if i == 0 {
             25.0
@@ -1721,15 +1776,26 @@ fn draw_gate_leads(
             quads.push(Quad::stroke(a, b, color, width));
         }
     }
-    quads.push(Quad::stroke(
-        [
-            bounds.x + (if gate.inverted() { 94.0 } else { 82.0 }) * bounds.width / 100.0,
-            bounds.y + bounds.height / 2.0,
-        ],
-        port_anchor(rect, 0, 1, true),
-        color,
-        width,
-    ));
+    if outputs != 0 {
+        let [x, y] = gate.output_anchor();
+        let pin = [
+            bounds.x + x * bounds.width / 100.0,
+            bounds.y + y * bounds.height / 100.0,
+        ];
+        let anchor = port_anchor(rect, 0, outputs, true);
+        if pin[1] == anchor[1] {
+            quads.push(Quad::stroke(pin, anchor, color, width));
+        } else {
+            let elbow = bounds.x + bounds.width + 12.;
+            for (a, b) in [
+                (pin, [elbow, pin[1]]),
+                ([elbow, pin[1]], [elbow, anchor[1]]),
+                ([elbow, anchor[1]], anchor),
+            ] {
+                quads.push(Quad::stroke(a, b, color, width));
+            }
+        }
+    }
 }
 
 fn draw_selection_corners(quads: &mut Vec<Quad>, rect: Rect, color: [f32; 4], width: f32) {

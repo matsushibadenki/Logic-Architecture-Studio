@@ -9,6 +9,9 @@ pub enum GateSymbol {
     Nand,
     Nor,
     Xnor,
+    Register,
+    Input,
+    Output,
 }
 impl GateSymbol {
     pub fn from_key(key: &str) -> Option<Self> {
@@ -20,6 +23,9 @@ impl GateSymbol {
             "nand" => Self::Nand,
             "nor" => Self::Nor,
             "xnor" => Self::Xnor,
+            "register" => Self::Register,
+            "input" => Self::Input,
+            "output" => Self::Output,
             _ => return None,
         })
     }
@@ -32,7 +38,19 @@ impl GateSymbol {
             let t = (y - 10.0) / 80.0;
             12.0 + 64.0 * t * (1.0 - t)
         } else {
-            12.0
+            match self {
+                Self::Register => 15.0,
+                Self::Output => 16.0,
+                _ => 12.0,
+            }
+        }
+    }
+    pub(crate) fn output_anchor(self) -> [f32; 2] {
+        match self {
+            Self::Register => [85.0, 32.0],
+            Self::Input => [84.0, 50.0],
+            _ if self.inverted() => [94.0, 50.0],
+            _ => [82.0, 50.0],
         }
     }
     pub fn paths(self) -> Vec<Vec<[f32; 2]>> {
@@ -47,6 +65,27 @@ impl GateSymbol {
                 vec![outline]
             }
             Self::Not => vec![vec![[12.0, 10.0], [82.0, 50.0], [12.0, 90.0], [12.0, 10.0]]],
+            Self::Register => vec![
+                vec![[15., 8.], [85., 8.], [85., 92.], [15., 92.], [15., 8.]],
+                // Positive edge of the shared clock. D and Q are the data pins.
+                vec![[15., 52.], [26., 60.], [15., 68.]],
+            ],
+            Self::Input => vec![vec![
+                [16., 28.],
+                [68., 28.],
+                [84., 50.],
+                [68., 72.],
+                [16., 72.],
+                [16., 28.],
+            ]],
+            Self::Output => vec![vec![
+                [16., 50.],
+                [32., 28.],
+                [84., 28.],
+                [84., 72.],
+                [32., 72.],
+                [16., 50.],
+            ]],
             _ => vec![
                 quadratic([12.0, 10.0], [58.0, 10.0], [82.0, 50.0]),
                 quadratic([82.0, 50.0], [58.0, 90.0], [12.0, 90.0]),

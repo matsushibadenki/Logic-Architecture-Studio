@@ -1,8 +1,19 @@
-import { wireWidth } from "../nodeAppearance";
+import { NODE_WIDTH, wireWidth } from "../nodeAppearance";
 import type { Kind } from "../types";
 // Same normalized outlines as unge-render/src/gates.rs. Port geometry is unchanged.
-export function isGate(kind: Kind) {
-  return ["and", "or", "xor", "not", "nand", "nor", "xnor"].includes(kind);
+export function hasSchematicSymbol(kind: Kind) {
+  return [
+    "and",
+    "or",
+    "xor",
+    "not",
+    "nand",
+    "nor",
+    "xnor",
+    "register",
+    "input",
+    "output",
+  ].includes(kind);
 }
 export function GateSymbol({
   kind,
@@ -19,17 +30,37 @@ export function GateSymbol({
 }) {
   const inverted = ["not", "nand", "nor", "xnor"].includes(kind);
   const disjunction = ["or", "nor", "xor", "xnor"].includes(kind);
+  const specialOutline = {
+    register: "M15 8 H85 V92 H15 Z M15 52 L26 60 L15 68",
+    input: "M16 28 H68 L84 50 L68 72 H16 Z",
+    output: "M16 50 L32 28 H84 V72 H32 Z",
+  };
+  const register = kind === "register";
   const path =
-    kind === "not"
-      ? "M12 10 L82 50 L12 90 Z"
-      : disjunction
-        ? "M12 10 Q58 10 82 50 Q58 90 12 90 Q44 50 12 10"
-        : "M12 10 H46 A36 40 0 0 1 46 90 H12 Z";
-  const size = tiny ? 195.84 : 100;
+    kind === "register" || kind === "input" || kind === "output"
+      ? specialOutline[kind]
+      : kind === "not"
+        ? "M12 10 L82 50 L12 90 Z"
+        : disjunction
+          ? "M12 10 Q58 10 82 50 Q58 90 12 90 Q44 50 12 10"
+          : "M12 10 H46 A36 40 0 0 1 46 90 H12 Z";
+  const size = tiny ? NODE_WIDTH * 0.68 : register ? 128 : 100;
   const ratio = size / 100;
   const stroke = wireWidth(zoom);
-  const left = (288 - size) / 2;
+  const left = (NODE_WIDTH - size) / 2;
   const top = (height - size) / 2;
+  const inputs =
+    kind === "input"
+      ? []
+      : register
+        ? [32]
+        : kind === "output" || kind === "not"
+          ? [50]
+          : [25, 75];
+  const outputX = register ? 85 : kind === "input" ? 84 : inverted ? 94 : 82;
+  const outputLead = register
+    ? `M${left + outputX * ratio} ${top + 32 * ratio} H${left + size + 12} V${height / 2} H${NODE_WIDTH}`
+    : `M${left + outputX * ratio} ${height / 2} H${NODE_WIDTH}`;
   return (
     <g
       className={tiny ? "node-gate-overview" : "node-gate"}
@@ -41,10 +72,16 @@ export function GateSymbol({
     >
       {(!tiny || light) && (
         <>
-          {(kind === "not" ? [50] : [25, 75]).map((y, i) => {
-            const anchor = kind === "not" ? height / 2 : (height * (i + 1)) / 3;
+          {inputs.map((y, i) => {
+            const anchor = (height * (i + 1)) / (inputs.length + 1);
             const t = (y - 10) / 80;
-            const x = disjunction ? 12 + 64 * t * (1 - t) : 12;
+            const x = disjunction
+              ? 12 + 64 * t * (1 - t)
+              : register
+                ? 15
+                : kind === "output"
+                  ? 16
+                  : 12;
             return (
               <path
                 key={y}
@@ -52,9 +89,7 @@ export function GateSymbol({
               />
             );
           })}
-          <path
-            d={`M${left + (inverted ? 94 : 82) * ratio} ${height / 2} H288`}
-          />
+          {kind !== "output" && <path d={outputLead} />}
         </>
       )}
       <g
@@ -64,6 +99,26 @@ export function GateSymbol({
         <path d={path} />
         {["xor", "xnor"].includes(kind) && <path d="M3 10 Q35 50 3 90" />}
         {inverted && <circle cx="88" cy="50" r="6" />}
+        {register && zoom >= 0.4 && (
+          <g
+            className="schematic-pin-labels"
+            textAnchor="middle"
+            dominantBaseline="central"
+          >
+            <text x="31.5" y="32">
+              D
+            </text>
+            <text x="69" y="32">
+              Q
+            </text>
+            <text x="50" y="60">
+              CLK
+            </text>
+            <text x="50" y="79">
+              RST
+            </text>
+          </g>
+        )}
       </g>
     </g>
   );

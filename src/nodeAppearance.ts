@@ -69,7 +69,11 @@ export function caption(node: Node, locale: Locale) {
     not: "y = ~a",
     mux: "sel → d0 / d1 / d2",
     register:
-      locale === "ja" ? "レジスタ" : locale === "zh" ? "寄存器" : "Register",
+      locale === "ja"
+        ? "↑ clk0 · 同期RST→0"
+        : locale === "zh"
+          ? "↑ clk0 · 同步RST→0"
+          : "↑ clk0 · sync RST→0",
   };
   return expressions[node.kind];
 }

@@ -1,6 +1,6 @@
 import { ModuleActions } from "./Modules";
 import { useRoutes } from "../routes";
-import { GateSymbol, isGate } from "./GateSymbol";
+import { GateSymbol, hasSchematicSymbol } from "./GateSymbol";
 import { nodeColor } from "../appearance";
 import type { CSSProperties } from "react";
 import { useMemo, useRef, useState, useLayoutEffect } from "react";
@@ -564,6 +564,15 @@ export function CircuitCanvas({
                 d={d}
                 style={{ strokeWidth: wireStroke }}
               />
+              {route.junctions?.map(([x, y]) => (
+                <circle
+                  key={`${x}:${y}`}
+                  className="wire-junction"
+                  cx={x}
+                  cy={y}
+                  r={Math.max(wireStroke * 1.35, 2.5 / safeScale)}
+                />
+              ))}
               {detailed && (
                 <text
                   className="wire-value"
@@ -610,7 +619,7 @@ export function CircuitCanvas({
         ) : null}
         {nodes.map((n) => {
           const h = nodeHeight(n);
-          const gate = snapshot.gate_symbols && isGate(n.kind);
+          const gate = snapshot.gate_symbols && hasSchematicSymbol(n.kind);
           const frameFree = gate && snapshot.hide_gate_frames;
           const badgeWidth = Math.max(22, symbols[n.kind].length * 9 + 8);
           const missing = snapshot.diagnostics.filter(
@@ -664,6 +673,9 @@ export function CircuitCanvas({
               }}
               onPointerDown={(e) => start(e, n.id)}
             >
+              {frameFree && (
+                <rect className="schematic-hit-area" width={W} height={h} />
+              )}
               <rect
                 className="node-shadow"
                 x="0"
