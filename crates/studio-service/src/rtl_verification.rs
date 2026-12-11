@@ -56,8 +56,12 @@ pub(crate) fn check_run_artifacts(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const RTL_INPUT_FILE: &str = "inputs.hex";
+const RTL_TESTBENCH_BYTES: usize = 16 * 1024 * 1024;
+
 struct RtlTestbench {
     source: String,
+    stimulus: String,
     reference: Vec<BTreeMap<String, u64>>,
     contract: design_core::TestReport,
 }
@@ -91,7 +95,7 @@ fn testbench(
         );
     }
     text += &format!(
-        "las_{} dut ({});\ninitial begin\n",
+        "las_{} dut ({});\n",
         doc.name,
         ports
             .iter()
@@ -113,33 +117,61 @@ fn testbench(
         .collect();
     let output_format = vec!["%h"; output_ports.len()].join(" ");
     let output_list = output_ports.join(",");
+    // Compile one loop body regardless of how many vectors are supplied.
+    // Keep the hex stream in declaration order so both simulators see the
+    // same fixed-width input bits, including signed values.
+    text += "integer vector_index;\n";
+    if !input_ports.is_empty() {
+        text += "integer stimulus_file;\n";
+    }
+    text += "initial begin\n";
+    if !input_ports.is_empty() {
+        writeln!(text, "stimulus_file = $fopen(\"{RTL_INPUT_FILE}\", \"r\");")
+            .expect("write to String");
+        text += "if (stimulus_file == 0) $fatal(1, \"Could not open RTL inputs\");\n";
+    }
+    writeln!(
+        text,
+        "for (vector_index = 0; vector_index < {}; vector_index = vector_index + 1) begin",
+        vectors.len()
+    )
+    .expect("write to String");
+    for &(i, _) in &input_ports {
+        writeln!(
+            text,
+            "if ($fscanf(stimulus_file, \"%h\", p{i}) != 1) $fatal(1, \"Invalid RTL input at vector %0d\", vector_index);"
+        )
+        .expect("write to String");
+    }
+    writeln!(
+        text,
+        "#1; $display(\"LAS_RESULT %0d {output_format}\", vector_index, {output_list});\nend"
+    )
+    .expect("write to String");
+    if !input_ports.is_empty() {
+        text += "$fclose(stimulus_file);\n";
+    }
+    text += "$display(\"LAS_DONE\"); $finish;\nend\nendmodule\n";
+
+    let mut stimulus = String::new();
     let mut reference = Vec::new();
     let contract =
         design_core::verify_with_samples(doc, revision, vectors, |index, inputs, actual| {
             if index % 64 == 0 {
                 crate::jobs::checkpoint()?;
             }
-            for &(i, port) in &input_ports {
-                writeln!(text, "p{i} = {}'h{:x};", port.width, inputs[&port.name])
-                    .expect("write to String");
+            for &(_, port) in &input_ports {
+                writeln!(stimulus, "{:x}", inputs[&port.name]).expect("write to String");
             }
-            writeln!(
-                text,
-                "#1; $display(\"LAS_RESULT {index} {output_format}\", {output_list});"
-            )
-            .expect("write to String");
-            if text.len() > 16 * 1024 * 1024 {
-                return Err("RTL testbench exceeds 16 MiB".into());
+            if text.len() + stimulus.len() > RTL_TESTBENCH_BYTES {
+                return Err("RTL testbench and inputs exceed 16 MiB".into());
             }
             reference.push(actual);
             Ok(())
         })?;
-    text += "$display(\"LAS_DONE\"); $finish;\nend\nendmodule\n";
-    if text.len() > 16 * 1024 * 1024 {
-        return Err("RTL testbench exceeds 16 MiB".into());
-    }
     Ok(RtlTestbench {
         source: text,
+        stimulus,
         reference,
         contract,
     })
@@ -588,6 +620,7 @@ fn run_engine_source(
 ) -> Result<Value, String> {
     let RtlTestbench {
         source: bench,
+        stimulus,
         reference,
         contract,
     } = testbench(doc, revision, vectors)?;
@@ -611,6 +644,9 @@ fn run_engine_source(
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     fs::write(dir.join("design.v"), source).map_err(|e| e.to_string())?;
     fs::write(dir.join("testbench.v"), bench).map_err(|e| e.to_string())?;
+    if !stimulus.is_empty() {
+        fs::write(dir.join(RTL_INPUT_FILE), stimulus).map_err(|e| e.to_string())?;
+    }
     fs::write(
         dir.join("vectors.json"),
         serde_json::to_vec(vectors).map_err(|e| e.to_string())?,
@@ -1402,9 +1438,99 @@ mod tests {
             assert_eq!(bench.reference.len(), count);
             assert_eq!(bench.contract.total, count);
             assert_eq!(bench.contract.passed, count.min(64));
+            assert_eq!(bench.source.matches("$display(\"LAS_RESULT").count(), 1);
+            let mut stimulus = bench.stimulus.lines();
             for (sample, vector) in bench.reference.iter().zip(&vectors) {
                 let inputs = doc.parse_signals(&vector.inputs, Kind::Input).unwrap();
                 assert_eq!(sample, &doc.evaluate(&inputs).unwrap());
+                for port in doc.nodes.iter().filter(|node| node.kind == Kind::Input) {
+                    assert_eq!(
+                        u64::from_str_radix(stimulus.next().unwrap(), 16).unwrap(),
+                        inputs[&port.name]
+                    );
+                }
+            }
+            assert_eq!(stimulus.next(), None);
+        }
+    }
+
+    #[test]
+    fn constant_only_rtl_testbench_does_not_open_a_stimulus_file() {
+        let file: Value =
+            serde_json::from_str(include_str!("../../../examples/signed-add.json")).unwrap();
+        let mut doc: Document = serde_json::from_value(file["document"].clone()).unwrap();
+        for node in doc.nodes.iter_mut().filter(|node| node.kind == Kind::Input) {
+            node.kind = Kind::Constant;
+            node.config = design_core::NodeConfig::Constant { value: "-1".into() };
+        }
+        let vector = TestVector {
+            inputs: BTreeMap::new(),
+            expected: BTreeMap::from([("result".into(), "-2".into())]),
+        };
+        let bench = testbench(&doc, 0, &[vector]).unwrap();
+        assert_eq!(bench.contract.passed, 1);
+        assert!(bench.stimulus.is_empty());
+        assert!(!bench.source.contains("$fopen"));
+    }
+
+    #[test]
+    #[ignore = "Requires Icarus, Verilator and C++ compiler"]
+    fn rtl_input_file_preserves_signed_bits_and_checks_missing_or_short_input() {
+        let root = Root::new("rtl-input-file");
+        let file: Value =
+            serde_json::from_str(include_str!("../../../examples/signed-add.json")).unwrap();
+        let mut doc: Document = serde_json::from_value(file["document"].clone()).unwrap();
+        for node in doc.nodes.iter_mut() {
+            node.width = 64;
+        }
+        let cases = [(0, 0), (i64::MIN, -1), (i64::MAX, 1), (-1, -1)];
+        let vectors: Vec<_> = cases
+            .into_iter()
+            .cycle()
+            .take(4096)
+            .map(|(a, b)| TestVector {
+                inputs: BTreeMap::from([("a".into(), a.to_string()), ("b".into(), b.to_string())]),
+                expected: BTreeMap::from([("result".into(), a.wrapping_add(b).to_string())]),
+            })
+            .collect();
+
+        for engine in [Engine::Icarus, Engine::Verilator] {
+            let result =
+                run_engine_source(&root.0, 0, &doc, &vectors, &doc.rtl().unwrap(), engine).unwrap();
+            assert_eq!(result["success"], true, "{result}");
+            assert_eq!(result["rtl_passed"], 4096);
+            assert_eq!(result["contract_passed"], 4096);
+            let dir = Path::new(result["artifact_directory"].as_str().unwrap());
+            let stimulus = dir.join(RTL_INPUT_FILE);
+            let (runtime, args): (_, &[&str]) = match engine {
+                Engine::Icarus => (
+                    super::super::executable("vvp").unwrap(),
+                    &["-n", "simulation.vvp"],
+                ),
+                Engine::Verilator => (dir.join("obj_dir/las_sim"), &[]),
+            };
+            fs::remove_file(&stimulus).unwrap();
+            for (index, message) in ["Could not open RTL inputs", "Invalid RTL input at vector 0"]
+                .into_iter()
+                .enumerate()
+            {
+                let log_name = if index == 0 {
+                    "missing.log"
+                } else {
+                    "short.log"
+                };
+                assert!(!execute(
+                    &runtime,
+                    args,
+                    dir,
+                    log_name,
+                    Instant::now() + Duration::from_secs(20)
+                )
+                .unwrap());
+                assert!(log(dir, log_name).contains(message));
+                if index == 0 {
+                    fs::write(&stimulus, "0\n").unwrap();
+                }
             }
         }
     }

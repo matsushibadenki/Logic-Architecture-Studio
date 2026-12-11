@@ -800,3 +800,24 @@ circuit evaluation plan for every reference row. The new path takes the
 parsed input bits and actual output bits from the same evaluation that
 checks the expectations. The generated testbench, serialized reference
 outputs and contract report matched byte for byte across the two builds.
+
+### Compiling the external RTL testbench
+
+On 2026-12-11, two cold Verilator 5.054 builds per variant ran on macOS
+with the Apple M4 and the standard ALU32 circuit. The 320-vector test uses
+the built-in suite. The 4,096-vector test repeats that suite up to the
+request limit. Both variants use the same inputs, generated design and
+Verilator flags, including two C++ build jobs. Each comparison ran in
+the order unrolled, loop, loop, unrolled, with a fresh build directory
+each time. Wall time covers Verilator and the C++ build.
+
+| Vectors | Testbench bytes, unrolled → loop | Generated C++ bytes, unrolled → loop | Compile wall time, first pair | Compile wall time, reverse pair |
+| --- | ---: | ---: | ---: | ---: |
+| 320 | 27,785 → 851 | 214,013 → 37,913 | 3.48 → 1.61 s | 1.87 → 1.70 s |
+| 4,096 | 357,281 → 852 | 2,344,907 → 37,913 | 8.91 → 6.39 s | 71.13 → 24.89 s |
+
+The build timings varied across runs on this host. C++ size is the sum
+of generated `.cpp` files in the build directory. The loop reads one
+hexadecimal value per input and vector from `inputs.hex` at runtime.
+On both simulators the generated result rows matched the unrolled
+testbench byte for byte for both vector counts.

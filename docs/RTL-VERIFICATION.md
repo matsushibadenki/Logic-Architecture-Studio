@@ -23,6 +23,12 @@ On native macOS and Linux, each stage keeps its process group leader waitable un
 
 The service captures the document Arc only after checking `expected_revision`, then releases the Workspace mutex. One RTL job per service is allowed. It generates validated `design.v` and `testbench.v`, compiles with fixed `iverilog -g2012 -s __las_verification_tb -o simulation.vvp design.v testbench.v`, and executes `vvp -n simulation.vvp`. No shell or client-provided RTL, command, path or script is accepted. See the official [compiler flags](https://steveicarus.github.io/iverilog/usage/command_line_flags.html) and [runtime flags](https://steveicarus.github.io/iverilog/usage/vvp_flags.html).
 
+Combinational testbenches loop over the vectors and read typed hexadecimal
+input bits from `inputs.hex` in the run directory. To replay a generated
+testbench, keep this file beside `testbench.v` and run the simulator from
+that directory. A missing file or an incomplete read fails the simulation.
+Constant-only circuits have no input file.
+
 Compile and simulation share an external-process deadline of 30 seconds for Icarus and 240 seconds for Verilator. The runner checks output about every 20 ms and stops the Unix process group on cancellation, timeout or output overflow. Each stage has a 4 MiB log ceiling. Output can overshoot between checks. The Rust preparation phase runs before the external-process deadline. Synthesis generates Verilog from the revision captured at startup, while the workspace remains available for editing and synchronization.
 
 On macOS, Seatbelt restricts network access and write locations. A 256 MiB volume bounds stage files, and the runner samples process-group CPU and resident memory. On Linux, a configured delegated cgroup v2 enforces aggregate CPU bandwidth, memory and task-count limits. On macOS, the aggregate CPU and resident-memory thresholds are sampled in userspace and can be exceeded between samples. The kernel-enforced CPU limit inherited by children applies per process. XNU resource coalitions provide aggregate accounting and jetsam uses memory pressure for reclamation. These mechanisms do not provide a supported quota API for an arbitrary EDA process group. [XNU resource coalitions](https://github.com/apple-oss-distributions/xnu/blob/main/doc/observability/coalitions.md) See ROADMAP.md for platform coverage and remaining work.
