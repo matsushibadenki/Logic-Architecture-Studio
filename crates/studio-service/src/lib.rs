@@ -182,6 +182,7 @@ impl Service {
                 "module.group",
                 "rtl.apply_import",
                 "module.edit",
+                "module.set_width_parameter",
                 "module.instantiate",
                 "module.explode",
                 "design.apply_patch",
@@ -384,6 +385,7 @@ impl Service {
         if ![
             "project.inspect",
             "module.export_snippet",
+            "module.instance_graph",
             "project.export",
             "testbench.export_csv",
             "design.get_ir",

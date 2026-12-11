@@ -32,6 +32,7 @@ async fn command(
         method.as_str(),
         "project.sync"
             | "project.inspect"
+            | "module.instance_graph"
             | "design.get_ir"
             | "design.check_proposal"
             | "simulation.state"

@@ -32,6 +32,8 @@ pub enum NodeConfig {
     None,
     Module {
         definition: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_override: Option<u8>,
         inputs: Vec<ModulePort>,
         outputs: Vec<ModulePort>,
     },
@@ -69,6 +71,8 @@ pub struct ModulePort {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleDefinition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_parameter: Option<u8>,
     pub nodes: Entities<Node>,
     pub edges: Entities<Edge>,
 }
@@ -487,6 +491,17 @@ impl Document {
             if inputs.len() > 16 || outputs.is_empty() || outputs.len() > 16 {
                 return Err("Module interface exceeds 16 ports per side or has no output".into());
             }
+            if def.width_parameter.is_some_and(|width| {
+                !(1..=64).contains(&width)
+                    || !inputs
+                        .iter()
+                        .chain(&outputs)
+                        .any(|port| port.width == width)
+            }) {
+                return Err(format!(
+                    "{name}: WIDTH must match an interface port (1–64 bits)"
+                ));
+            }
             let definition = Document {
                 name: name.clone(),
                 nodes: def.nodes.clone(),
@@ -513,6 +528,7 @@ impl Document {
                     Kind::Module,
                     NodeConfig::Module {
                         definition,
+                        width_override,
                         inputs,
                         outputs,
                     },
@@ -521,8 +537,12 @@ impl Document {
                         .modules
                         .get(definition)
                         .ok_or("Unknown module definition")?;
-                    let (expected_in, expected_out) = def.ports();
-                    if *inputs != expected_in || *outputs != expected_out {
+                    let (expected_in, expected_out) = def.resolved_ports(*width_override)?;
+                    if *inputs != expected_in
+                        || *outputs != expected_out
+                        || width_override.is_some()
+                            && Some(n.width) != expected_out.iter().map(|p| p.width).max()
+                    {
                         return Err("Module interface does not match its definition".into());
                     }
                 }
@@ -668,6 +688,7 @@ impl Document {
         module_name: &str,
         clocked: &BTreeMap<String, bool>,
     ) -> Result<String, String> {
+        use crate::modules::rtl_definition_name;
         let signal = |id: &str| format!("n_{}", self.node(id).unwrap().name);
         let source_signal = |edge: &Edge| {
             let source = self.node(&edge.from).unwrap();
@@ -678,7 +699,11 @@ impl Document {
             }
         };
         let sequential = self.nodes.iter().any(|node| match &node.config {
-            NodeConfig::Module { definition, .. } => clocked[definition],
+            NodeConfig::Module {
+                definition,
+                width_override,
+                ..
+            } => clocked[&rtl_definition_name(definition, *width_override)],
             _ => node.kind == Kind::Register,
         });
         let mut ports: Vec<_> = self
@@ -734,8 +759,7 @@ impl Document {
                 continue;
             }
             let get = |port: &str| source_signal(drivers[&(id.as_str(), port)]);
-            let instance_clocked =
-                matches!(&n.config, NodeConfig::Module { definition, .. } if clocked[definition]);
+            let instance_clocked = matches!(&n.config, NodeConfig::Module { definition, width_override, .. } if clocked[&rtl_definition_name(definition, *width_override)]);
             rtl += &Self::rtl_statement(n, &n.kind, &signal(&id), instance_clocked, get)?;
         }
         rtl += "endmodule\n";
@@ -750,6 +774,7 @@ impl Document {
     ) -> Result<String, String> {
         if let NodeConfig::Module {
             definition,
+            width_override,
             inputs,
             outputs,
         } = &n.config
@@ -765,7 +790,8 @@ impl Document {
                 ports.extend([".las_clk(las_clk)".into(), ".las_reset(las_reset)".into()]);
             }
             return Ok(format!(
-                "  las_def_{definition} inst_{} ({});\n",
+                "  {} inst_{} ({});\n",
+                crate::modules::rtl_definition_name(definition, *width_override),
                 n.name,
                 ports.join(", ")
             ));

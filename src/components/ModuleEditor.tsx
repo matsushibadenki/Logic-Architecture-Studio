@@ -1,10 +1,15 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CircuitCanvas } from "./Canvas";
 import { Inspector } from "./Inspector";
 import { Library } from "./Sidebar";
-import { action } from "../store";
+import { action, rpc } from "../store";
 import { translation } from "../i18n";
-import { ports, type Operation, type Snapshot } from "../types";
+import {
+  ports,
+  type ModuleDefinition,
+  type Operation,
+  type Snapshot,
+} from "../types";
 
 type ModuleLocation = {
   definition: string;
@@ -40,6 +45,42 @@ export function ModuleEditor({
     ? path.map(({ instance }) => `/${instance}`).join("")
     : undefined;
   const definition = library?.[name];
+  const resolvedScope = instances.some(
+    (node) =>
+      node?.config?.type === "module" && node.config.width_override != null,
+  )
+    ? scope
+    : undefined;
+  const revision = root.revision;
+  const [resolved, setResolved] = useState<{
+    scope: string;
+    revision: number;
+    graph: ModuleDefinition;
+  }>();
+  useEffect(() => {
+    if (!resolvedScope) return;
+    let active = true;
+    void rpc<ModuleDefinition>("module.instance_graph", {
+      expected_revision: revision,
+      path: resolvedScope.slice(1).split("/"),
+    }).then(
+      (graph) => {
+        if (active) setResolved({ scope: resolvedScope, revision, graph });
+      },
+      () => {
+        if (active) setResolved(undefined);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [resolvedScope, revision]);
+  const instanceGraph =
+    resolved &&
+    resolved.scope === resolvedScope &&
+    resolved.revision === revision
+      ? resolved.graph
+      : undefined;
   const graph = useMemo(
     () => definition && { ...definition, name, modules: library },
     [definition, name, library],
@@ -130,7 +171,14 @@ export function ModuleEditor({
             key={path
               .map((entry) => entry.instance ?? entry.definition)
               .join("/")}
-            snapshot={snapshot}
+            snapshot={
+              instanceGraph
+                ? {
+                    ...snapshot,
+                    document: { ...snapshot.document, ...instanceGraph },
+                  }
+                : snapshot
+            }
             definition={name}
             instancePath={scope}
             edit={edit}
@@ -145,6 +193,9 @@ export function ModuleEditor({
               edit={edit}
               scoped
               instancePath={scope}
+              effectiveNode={instanceGraph?.nodes.find(
+                (node) => node.id === snapshot.selected,
+              )}
             />
           </aside>
         </div>

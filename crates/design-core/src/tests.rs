@@ -586,6 +586,7 @@ fn compact_revision_diff_tracks_nested_changes_undo_redo_and_stale_requests() {
     doc.modules.insert(
         "child".into(),
         Arc::new(ModuleDefinition {
+            width_parameter: None,
             nodes: doc.nodes.clone(),
             edges: doc.edges.clone(),
         }),

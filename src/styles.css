@@ -582,6 +582,12 @@ small {
   flex-wrap: wrap;
   gap: 4px 8px;
 }
+.module-width-fields {
+  margin: 8px 0;
+}
+.module-width-fields > label {
+  grid-template-columns: minmax(75px, 42%) minmax(0, 1fr);
+}
 .port-sample-cycle {
   margin-inline-start: auto;
   color: var(--color-muted);

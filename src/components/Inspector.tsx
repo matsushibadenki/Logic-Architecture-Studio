@@ -11,6 +11,7 @@ import {
   kinds,
   symbols,
   type Kind,
+  type Node,
   type NodeConfig,
   type Snapshot,
 } from "../types";
@@ -26,11 +27,13 @@ export function Inspector({
   edit = patch,
   scoped = false,
   instancePath,
+  effectiveNode,
 }: {
   snapshot: Snapshot;
   edit?: typeof patch;
   scoped?: boolean;
   instancePath?: string;
+  effectiveNode?: Node;
 }) {
   const t = translation(snapshot.locale);
   const node = snapshot.document.nodes.find((n) => n.id === snapshot.selected);
@@ -47,8 +50,8 @@ export function Inspector({
         <p>{t("noSelection")}</p>
       </div>
     );
-  const inputs = ports(node);
-  const outputPorts = outputs(node);
+  const inputs = ports(effectiveNode ?? node);
+  const outputPorts = outputs(effectiveNode ?? node);
   const portValue = (port: string, output: boolean) =>
     modulePortSample(annotation, scope, node, port, output);
   const hasSample =
@@ -56,6 +59,15 @@ export function Inspector({
     outputPorts.some(([port]) => portValue(port, true) !== undefined);
   const moduleDefinition =
     node.config?.type === "module" ? node.config.definition : null;
+  const definition = moduleDefinition
+    ? snapshot.document.modules?.[moduleDefinition]
+    : undefined;
+  const defaultWidth = definition?.width_parameter;
+  const instanceConfig = effectiveNode?.config ?? node.config;
+  const instanceWidth =
+    instanceConfig?.type === "module"
+      ? (instanceConfig.width_override ?? defaultWidth)
+      : undefined;
   const boundary = scoped && (node.kind === "input" || node.kind === "output");
   return (
     <div
@@ -77,7 +89,7 @@ export function Inspector({
           <small>
             {node.config?.type === "module"
               ? node.config.definition
-              : `${node.kind.toUpperCase()} · ${node.width} bit`}
+              : `${node.kind.toUpperCase()} · ${effectiveNode?.width ?? node.width} bit`}
           </small>
         </div>
         <IconButton
@@ -218,7 +230,11 @@ export function Inspector({
         {node.kind !== "module" && (
           <>
             <label>
-              {t("width")}
+              {t(
+                !boundary && effectiveNode && effectiveNode.width !== node.width
+                  ? "definitionWidth"
+                  : "width",
+              )}
               <div className="unit-input">
                 <input
                   aria-label={t("width")}
@@ -226,7 +242,10 @@ export function Inspector({
                   min={1}
                   max={64}
                   readOnly={node.kind === "concat"}
-                  defaultValue={node.width}
+                  key={boundary ? effectiveNode?.width : undefined}
+                  defaultValue={
+                    boundary ? (effectiveNode?.width ?? node.width) : node.width
+                  }
                   onBlur={async (e) => {
                     const input = e.currentTarget;
                     const width = Number(input.value);
@@ -264,6 +283,83 @@ export function Inspector({
             {!scoped && <ModuleActions snapshot={snapshot} />}
           </div>
           <Hint text={t("moduleHint")} />
+          {definition && (
+            <div className="fields module-width-fields">
+              <label>
+                <span>
+                  {t("widthParameter")} <Hint text={t("widthParameterHint")} />
+                </span>
+                <input
+                  aria-label={t("widthParameter")}
+                  type="number"
+                  min={1}
+                  max={64}
+                  key={defaultWidth ?? "fixed"}
+                  defaultValue={defaultWidth ?? ""}
+                  placeholder={t("fixedWidth")}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                  onBlur={async (event) => {
+                    const input = event.currentTarget;
+                    if (input.validity.badInput) {
+                      input.value = String(defaultWidth ?? "");
+                      return;
+                    }
+                    const width =
+                      input.value === "" ? null : Number(input.value);
+                    if (width === (defaultWidth ?? null)) return;
+                    const result = await action("module.set_width_parameter", {
+                      expected_revision: snapshot.revision,
+                      definition: moduleDefinition,
+                      width,
+                    });
+                    if (!result) input.value = String(defaultWidth ?? "");
+                  }}
+                />
+              </label>
+              {defaultWidth !== undefined && (
+                <label>
+                  <span>
+                    {t("widthOverride")} <Hint text={t("widthOverrideHint")} />
+                  </span>
+                  <input
+                    aria-label={t("widthOverride")}
+                    type="number"
+                    min={1}
+                    max={64}
+                    defaultValue={node.config.width_override ?? ""}
+                    placeholder={String(instanceWidth ?? defaultWidth)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                    onBlur={async (event) => {
+                      const input = event.currentTarget;
+                      const previous =
+                        node.config?.type === "module"
+                          ? node.config.width_override
+                          : undefined;
+                      if (input.validity.badInput) {
+                        input.value = String(previous ?? "");
+                        return;
+                      }
+                      const width =
+                        input.value === "" ? null : Number(input.value);
+                      if (width === (previous ?? null)) return;
+                      const result = await edit(
+                        [{ op: "set_module_width", id: node.id, width }],
+                        `Set WIDTH for ${node.name}`,
+                      );
+                      if (!result) input.value = String(previous ?? "");
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+          )}
+          {instanceWidth !== defaultWidth && (
+            <div className="table-label">{t("definitionWidth")}</div>
+          )}
           <ModuleTree
             name={node.config.definition}
             library={snapshot.document.modules ?? {}}

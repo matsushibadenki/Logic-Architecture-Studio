@@ -54,7 +54,7 @@ fn symbols<'a>(block: &[&'a str]) -> Result<BTreeMap<&'a str, &'a str>, String> 
             line.strip_suffix(';')
                 .and_then(|s| s.rsplit_once(' '))
                 .and_then(|(ty, net)| net.strip_prefix("n_").map(|name| (name, ty)))
-        } else if line.starts_with("las_def_") {
+        } else if line.starts_with("las_def_") || line.starts_with("las_width_") {
             let mut words = line.split_ascii_whitespace();
             words
                 .next()

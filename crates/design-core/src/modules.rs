@@ -1,5 +1,6 @@
 use crate::*;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 const SNIPPET_LIMIT: usize = 256 * 1024;
@@ -96,6 +97,116 @@ impl ModuleDefinition {
         };
         (ports(Kind::Input), ports(Kind::Output))
     }
+
+    fn width_binding(&self, requested: Option<u8>) -> Result<Option<(u8, u8)>, String> {
+        match (self.width_parameter, requested) {
+            (_, None) => Ok(None),
+            (Some(default), Some(width)) if (1..=64).contains(&width) => {
+                Ok((default != width).then_some((default, width)))
+            }
+            (None, Some(_)) => Err("Module does not define WIDTH".into()),
+            _ => Err("WIDTH must be 1–64 bits".into()),
+        }
+    }
+
+    pub(crate) fn resolved_ports(
+        &self,
+        requested: Option<u8>,
+    ) -> Result<(Vec<ModulePort>, Vec<ModulePort>), String> {
+        let (mut inputs, mut outputs) = self.ports();
+        if let Some((default, width)) = self.width_binding(requested)? {
+            for port in inputs.iter_mut().chain(&mut outputs) {
+                if port.width == default {
+                    port.width = width;
+                }
+            }
+        }
+        Ok((inputs, outputs))
+    }
+}
+
+fn configure_width(
+    node: &mut Node,
+    definitions: &BTreeMap<String, Arc<ModuleDefinition>>,
+    requested: Option<u8>,
+) -> Result<(), String> {
+    let NodeConfig::Module {
+        definition,
+        width_override,
+        inputs,
+        outputs,
+    } = &mut node.config
+    else {
+        return Err("Select a module instance".into());
+    };
+    let def = definitions
+        .get(definition)
+        .ok_or("Unknown module definition")?;
+    (*inputs, *outputs) = def.resolved_ports(requested)?;
+    node.width = outputs
+        .iter()
+        .map(|port| port.width)
+        .max()
+        .ok_or("Missing module output")?;
+    *width_override = requested;
+    Ok(())
+}
+
+fn resolve_definition<'a>(
+    library: &'a BTreeMap<String, Arc<ModuleDefinition>>,
+    name: &str,
+    requested: Option<u8>,
+) -> Result<Cow<'a, ModuleDefinition>, String> {
+    let definition = library.get(name).ok_or("Unknown module definition")?;
+    let Some((default, width)) = definition.width_binding(requested)? else {
+        return Ok(Cow::Borrowed(definition));
+    };
+    let bind = |field: &mut u8| {
+        if *field == default {
+            *field = width;
+        }
+    };
+    let mut resolved = definition.as_ref().clone();
+    for node in &mut resolved.nodes {
+        match &mut node.config {
+            NodeConfig::Module {
+                definition: child,
+                width_override,
+                ..
+            } => {
+                let child = library.get(child).ok_or("Unknown module definition")?;
+                if width_override.is_none() && child.width_parameter == Some(default) {
+                    configure_width(node, library, Some(width))?;
+                }
+            }
+            NodeConfig::Slice { input_width, .. }
+            | NodeConfig::ZeroExtend { input_width }
+            | NodeConfig::SignExtend { input_width } => {
+                bind(input_width);
+                bind(&mut node.width);
+            }
+            NodeConfig::Concat {
+                high_width,
+                low_width,
+            } => {
+                bind(high_width);
+                bind(low_width);
+                node.width = high_width
+                    .checked_add(*low_width)
+                    .filter(|&total| total <= 64)
+                    .ok_or("Concat output exceeds 64 bits")?;
+            }
+            _ => bind(&mut node.width),
+        }
+    }
+    Ok(Cow::Owned(resolved))
+}
+
+pub(crate) fn rtl_definition_name(definition: &str, width_override: Option<u8>) -> String {
+    match width_override {
+        Some(width) => format!("las_width_{width}_{definition}"),
+        None => format!("las_def_{definition}"),
+    }
 }
 fn unique(prefix: &str, used: &mut BTreeSet<String>) -> String {
     for i in 0.. {
@@ -133,6 +244,33 @@ fn scoped(path: &str, id: &str) -> String {
     format!("m_{:x}", digest)[..42].to_string()
 }
 impl Document {
+    pub(crate) fn set_instance_width(&mut self, id: &str, width: Option<u8>) -> Result<(), String> {
+        let mut node = self.node(id)?.clone();
+        configure_width(&mut node, &self.modules, width)?;
+        self.nodes.update(id, |stored| *stored = node)
+    }
+
+    pub(crate) fn instance_graph(&self, path: &[String]) -> Result<ModuleDefinition, String> {
+        let mut nodes = self.nodes.clone();
+        for (index, id) in path.iter().enumerate() {
+            let node = nodes.by_id(id).ok_or("Unknown module instance")?;
+            let NodeConfig::Module {
+                definition,
+                width_override,
+                ..
+            } = &node.config
+            else {
+                return Err("Expected a module instance".into());
+            };
+            let graph = resolve_definition(&self.modules, definition, *width_override)?;
+            if index + 1 == path.len() {
+                return Ok(graph.into_owned());
+            }
+            nodes = graph.nodes.clone();
+        }
+        Err("Missing module instance path".into())
+    }
+
     pub fn definition_graph(&self, name: &str) -> Result<Self, String> {
         let definition = self.modules.get(name).ok_or("Unknown module definition")?;
         Ok(Self {
@@ -194,6 +332,7 @@ impl Document {
                 for n in nodes {
                     if let NodeConfig::Module {
                         definition,
+                        width_override,
                         inputs,
                         outputs,
                     } = &n.config
@@ -201,14 +340,14 @@ impl Document {
                         if n.kind != Kind::Module {
                             return Err("Module configuration on primitive node".into());
                         }
-                        let def = self
-                            .library
-                            .get(definition)
-                            .ok_or("Unknown module definition")?;
                         if self.stack.contains(definition) {
                             return Err("Recursive module reference".into());
                         }
-                        if (inputs.clone(), outputs.clone()) != def.ports() {
+                        let def = resolve_definition(self.library, definition, *width_override)?;
+                        if (inputs.clone(), outputs.clone()) != def.ports()
+                            || width_override.is_some()
+                                && Some(n.width) != outputs.iter().map(|p| p.width).max()
+                        {
                             return Err("Module interface mismatch".into());
                         }
                         self.stack.push(definition.clone());
@@ -227,7 +366,9 @@ impl Document {
                                 },
                             );
                         }
-                        let (subin, subout) = self.expand(&def.nodes, &def.edges, &subpath)?;
+                        let (subin, subout) = self
+                            .expand(&def.nodes, &def.edges, &subpath)
+                            .map_err(|error| format!("{}: {error}", n.name))?;
                         self.stack.pop();
                         let mut boundary = self
                             .origins
@@ -300,7 +441,10 @@ impl Document {
                         .any(|p| p.0 == e.port && p.1 == width)
                         || target.input_signed(&e.port).is_some_and(|s| s != signed)
                     {
-                        return Err("Module connection width/signedness mismatch".into());
+                        return Err(format!(
+                            "Module connection width/signedness mismatch: {}.{} ({} bits) → {}.{}",
+                            source.name, e.source_port, width, target.name, e.port
+                        ));
                     }
                     let from = outs
                         .get(&(e.from.clone(), e.source_port.clone()))
@@ -360,9 +504,15 @@ impl Document {
     ) -> Result<bool, String> {
         let mut sequential = false;
         for node in nodes {
-            if let NodeConfig::Module { definition, .. } = &node.config {
-                if !clocked.contains_key(definition) {
-                    let def = &self.modules[definition];
+            if let NodeConfig::Module {
+                definition,
+                width_override,
+                ..
+            } = &node.config
+            {
+                let target = rtl_definition_name(definition, *width_override);
+                if !clocked.contains_key(&target) {
+                    let def = resolve_definition(&self.modules, definition, *width_override)?;
                     let child_clocked = self.emit_rtl_definitions(&def.nodes, clocked, rtl)?;
                     let graph = Document {
                         name: definition.clone(),
@@ -370,11 +520,14 @@ impl Document {
                         edges: def.edges.clone(),
                         modules: BTreeMap::new(),
                     };
-                    *rtl += &graph.rtl_module(&format!("las_def_{definition}"), clocked)?;
+                    if let Some(width) = width_override {
+                        *rtl += &format!("// {definition}: WIDTH={width}\n");
+                    }
+                    *rtl += &graph.rtl_module(&target, clocked)?;
                     rtl.push('\n');
-                    clocked.insert(definition.clone(), child_clocked);
+                    clocked.insert(target.clone(), child_clocked);
                 }
-                sequential |= clocked[definition];
+                sequential |= clocked[&target];
             } else {
                 sequential |= node.kind == Kind::Register;
             }
@@ -404,6 +557,7 @@ impl Document {
             signed: false,
             config: NodeConfig::Module {
                 definition: definition.into(),
+                width_override: None,
                 inputs,
                 outputs,
             },
@@ -541,6 +695,7 @@ impl Document {
         next.modules.insert(
             name.into(),
             Arc::new(ModuleDefinition {
+                width_parameter: None,
                 nodes: members.into(),
                 edges: internal.into(),
             }),
@@ -598,13 +753,15 @@ impl Document {
 impl Document {
     pub fn explode_module(&self, id: &str) -> Result<(Self, Vec<String>), String> {
         let instance = self.node(id)?;
-        let NodeConfig::Module { definition, .. } = &instance.config else {
+        let NodeConfig::Module {
+            definition,
+            width_override,
+            ..
+        } = &instance.config
+        else {
             return Err("Select a module instance".into());
         };
-        let def = self
-            .modules
-            .get(definition)
-            .ok_or("Unknown module definition")?;
+        let def = resolve_definition(&self.modules, definition, *width_override)?;
         let mut next = self.clone();
         let mut used: BTreeSet<_> = self
             .nodes
@@ -713,6 +870,102 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_width_overrides_are_atomic_and_preserve_signed_results_and_hierarchy() {
+        let example: Value =
+            serde_json::from_str(include_str!("../../../examples/signed-add.json")).unwrap();
+        let flat: Document = serde_json::from_value(example["document"].clone()).unwrap();
+        let (grouped, child) = flat.group_module(&["sum".into()], "Adder").unwrap();
+        let (nested, wide) = grouped
+            .group_module(std::slice::from_ref(&child), "Wrapper")
+            .unwrap();
+        let (nested, narrow) = nested.instantiate_module("Wrapper", 320., 320.).unwrap();
+        let mut workspace = Workspace {
+            document: Arc::new(nested),
+            ..Workspace::default()
+        };
+        for definition in ["Adder", "Wrapper"] {
+            workspace
+                .dispatch(
+                    "module.set_width_parameter",
+                    json!({
+                        "expected_revision":workspace.revision, "definition":definition, "width":8
+                    }),
+                    "test",
+                )
+                .unwrap();
+        }
+        let before = workspace.document.clone();
+        for (id, width) in [(&wide, 4), (&narrow, 0), (&narrow, 65)] {
+            assert!(workspace
+                .dispatch(
+                    "design.apply_patch",
+                    json!({
+                        "expected_revision":2, "label":"Invalid width",
+                        "operations":[{"op":"set_module_width", "id":id, "width":width}]
+                    }),
+                    "test"
+                )
+                .is_err());
+            assert_eq!(workspace.revision, 2);
+            assert_eq!(workspace.document, before);
+        }
+        workspace.dispatch("design.apply_patch", json!({
+            "expected_revision":2, "label":"Add a 4-bit branch",
+            "operations":[
+                {"op":"set_module_width", "id":narrow, "width":4},
+                {"op":"add_node", "node":{"id":"c","name":"c","kind":"input","width":4,"signed":true,"x":0,"y":300}},
+                {"op":"add_node", "node":{"id":"d","name":"d","kind":"input","width":4,"signed":true,"x":0,"y":600}},
+                {"op":"add_node", "node":{"id":"small","name":"small","kind":"output","width":4,"signed":true,"x":700,"y":300}},
+                {"op":"connect", "edge":{"id":"ca","from":"c","to":narrow,"port":"in0"}},
+                {"op":"connect", "edge":{"id":"db","from":"d","to":narrow,"port":"in1"}},
+                {"op":"connect", "edge":{"id":"qs","from":narrow,"source_port":"out0","to":"small","port":"a"}}
+            ]
+        }), "test").unwrap();
+        let document: Document = serde_json::from_value(json!(workspace.document)).unwrap();
+        let instance = |top: &str| {
+            document
+                .instance_graph(&[top.to_owned(), child.clone()])
+                .unwrap()
+        };
+        assert_eq!(instance(&wide).nodes.by_id("sum").unwrap().width, 8);
+        assert_eq!(instance(&narrow).nodes.by_id("sum").unwrap().width, 4);
+        let rows = testbench::Testbench::import_csv(
+            &document,
+            "cycle,reset,in.a,in.b,in.c,in.d,expect.result,expect.small\n1,0,7,3,7,3,10,-6\n",
+        )
+        .unwrap();
+        let testbench = testbench::Testbench { version: 0, rows };
+        let (_, samples, checks) = testbench.run(&document).unwrap();
+        assert_eq!(checks.passed, 2);
+        assert_eq!(samples[0].outputs["result"], "10");
+        assert_eq!(samples[0].outputs["small"], "-6");
+        let verilog = document.rtl().unwrap();
+        assert_eq!(verilog.matches("module las_width_4_Adder (").count(), 1);
+        assert!(verilog.contains("las_width_4_Adder inst_"));
+        assert!(verilog.contains("las_width_4_Wrapper inst_"));
+        assert!(verilog.contains("input wire signed [3:0] n_in0"));
+        assert!(verilog.contains("input wire signed [7:0] n_in0"));
+        let (expanded, _) = document.explode_module(&narrow).unwrap();
+        assert_eq!(
+            testbench.run(&expanded).unwrap().1[0].outputs,
+            samples[0].outputs
+        );
+        assert!(workspace
+            .dispatch(
+                "module.set_width_parameter",
+                json!({
+                    "expected_revision":3, "definition":"Adder", "width":null
+                }),
+                "test"
+            )
+            .is_err());
+        workspace
+            .dispatch("design.undo", json!({"expected_revision":3}), "test")
+            .unwrap();
+        assert_eq!(workspace.document, before);
+    }
+
     #[test]
     fn group_nest_reuse_expand_preserves_every_output() {
         let original = Document::demo();

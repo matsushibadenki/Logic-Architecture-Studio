@@ -21,7 +21,7 @@ fn build_tools() -> Vec<Value> {
     let kind = json!({"enum":["input","output","add","sub","and","nand","nor","xnor","or","xor","not","mux","register","constant","slice","concat","zero_extend","sign_extend","module"]});
     let module_port = json!({"type":"object","required":["name","width","signed"],"additionalProperties":false,"properties":{"name":identifier,"width":{"type":"integer","minimum":1,"maximum":64},"signed":{"type":"boolean"}}});
     let config = json!({"oneOf":[
-        {"type":"object","required":["type","definition","inputs","outputs"],"additionalProperties":false,"properties":{"type":{"const":"module"},"definition":identifier,"inputs":{"type":"array","maxItems":16,"items":module_port},"outputs":{"type":"array","minItems":1,"maxItems":16,"items":module_port}}},
+        {"type":"object","required":["type","definition","inputs","outputs"],"additionalProperties":false,"properties":{"type":{"const":"module"},"definition":identifier,"width_override":{"type":["integer","null"],"minimum":1,"maximum":64},"inputs":{"type":"array","maxItems":16,"items":module_port},"outputs":{"type":"array","minItems":1,"maxItems":16,"items":module_port}}},
         {"type":"object","required":["type","input_width"],"additionalProperties":false,"properties":{"type":{"enum":["zero_extend","sign_extend"]},"input_width":{"type":"integer","minimum":1,"maximum":64}}},
         {"type":"object","required":["type"],"additionalProperties":false,"properties":{"type":{"const":"none"}}},
         {"type":"object","required":["type","value"],"additionalProperties":false,"properties":{"type":{"const":"constant"},"value":{"type":"string","minLength":1,"maxLength":20}}},
@@ -33,6 +33,7 @@ fn build_tools() -> Vec<Value> {
     let op = json!({"oneOf":[
         {"type":"object","required":["op","node"],"additionalProperties":false,"properties":{"op":{"enum":["add_node"]},"node":node}},
         {"type":"object","required":["op","id"],"additionalProperties":false,"properties":{"op":{"enum":["remove_node","disconnect"]},"id":identifier}},
+        {"type":"object","required":["op","id","width"],"additionalProperties":false,"properties":{"op":{"const":"set_module_width"},"id":identifier,"width":{"type":["integer","null"],"minimum":1,"maximum":64}}},
         {"type":"object","required":["op","id"],"additionalProperties":false,"properties":{"op":{"enum":["update_node"]},"id":identifier,"name":{"type":["string","null"],"minLength":1,"maxLength":64},"kind":{"enum":["input","output","add","sub","and","nand","nor","xnor","or","xor","not","mux","register","constant","slice","concat","zero_extend","sign_extend","module",null]},"signed":{"type":"boolean"},"config":config,"width":{"type":["integer","null"],"minimum":1,"maximum":64},"x":{"type":["number","null"],"minimum":-100000,"maximum":100000},"y":{"type":["number","null"],"minimum":-100000,"maximum":100000}}},
         {"type":"object","required":["op","edge"],"additionalProperties":false,"properties":{"op":{"enum":["connect"]},"edge":edge}}
     ]});
@@ -45,6 +46,8 @@ fn build_tools() -> Vec<Value> {
         ("module.export_snippet", "Export a reusable circuit block and its dependencies", json!({"name":identifier}), vec!["name"]),
         ("module.import_snippet", "Import a circuit block into the workspace library", json!({"expected_revision":revision,"source":{"type":"string","maxLength":262144}}), vec!["expected_revision","source"]),
         ("module.edit","Edit a shared module definition with a fixed interface",json!({"expected_revision":revision,"definition":identifier,"operations":{"type":"array","items":op,"minItems":1,"maxItems":512}}),vec!["expected_revision","definition","operations"]),
+        ("module.set_width_parameter","Bind widths matching a shared definition's default to WIDTH, or clear the parameter",json!({"expected_revision":revision,"definition":identifier,"width":{"type":["integer","null"],"minimum":1,"maximum":64}}),vec!["expected_revision","definition","width"]),
+        ("module.instance_graph","Read the effective widths of one instance in the hierarchy",json!({"expected_revision":revision,"path":{"type":"array","items":identifier,"minItems":1,"maxItems":16}}),vec!["expected_revision","path"]),
         ("module.group","Create a reusable module from selected processing nodes, preserving top-level IO",json!({"expected_revision":revision,"name":identifier,"ids":{"type":"array","minItems":1,"maxItems":512,"items":identifier}}),vec!["expected_revision","name","ids"]),
         ("module.instantiate","Place an independent instance of a reusable module",json!({"expected_revision":revision,"name":identifier,"x":{"type":"number","minimum":-100000,"maximum":100000},"y":{"type":"number","minimum":-100000,"maximum":100000}}),vec!["expected_revision","name","x","y"]),
         ("module.explode","Expand an instance into editable nodes, preserving connections and its reusable definition",json!({"expected_revision":revision,"id":identifier}),vec!["expected_revision","id"]),

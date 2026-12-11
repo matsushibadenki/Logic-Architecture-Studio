@@ -4,6 +4,14 @@ const en = {
   affectedInstances: "Affected instances",
   openModule: "Open module",
   moduleUnavailable: "Module definition unavailable",
+  widthParameter: "Default WIDTH",
+  definitionWidth: "Definition width",
+  fixedWidth: "Fixed width",
+  widthParameterHint:
+    "Choose a port width to bind matching widths in the shared definition to WIDTH. A nested module with the same default inherits WIDTH unless it has an explicit override.",
+  widthOverride: "Instance WIDTH",
+  widthOverrideHint:
+    "Enter 1–64 bits before wiring this instance. Clear the field to inherit WIDTH or use the definition's default. Existing connections must keep matching widths.",
   moduleKind: "Module",
   moduleName: "Module name",
   createModule: "Create module from selection",
@@ -444,6 +452,14 @@ const ja: Dictionary = {
   affectedInstances: "影響するインスタンス数",
   openModule: "モジュールを開く",
   moduleUnavailable: "モジュール定義を開けません",
+  widthParameter: "既定のWIDTH",
+  definitionWidth: "定義の幅",
+  fixedWidth: "固定幅",
+  widthParameterHint:
+    "ポートの幅を選ぶと、共有定義内で同じ幅の部分がWIDTHに連動します。ネスト先が同じ既定幅を持つ場合、上書きがなければ親のWIDTHを引き継ぎます。",
+  widthOverride: "インスタンスのWIDTH",
+  widthOverrideHint:
+    "配線する前に1〜64ビットで指定します。空欄にすると親から引き継ぐか、定義の既定値を使います。接続済みの配線は両端の幅が一致している必要があります。",
   moduleKind: "モジュール",
   moduleName: "モジュール名",
   createModule: "選択範囲をモジュール化",
@@ -883,6 +899,14 @@ const zh: Dictionary = {
   affectedInstances: "受影响的实例数",
   openModule: "打开模块",
   moduleUnavailable: "无法打开模块定义",
+  widthParameter: "默认 WIDTH",
+  definitionWidth: "定义位宽",
+  fixedWidth: "固定位宽",
+  widthParameterHint:
+    "选择端口位宽，将共享定义中相同的位宽绑定到 WIDTH。默认位宽相同的嵌套模块会继承父模块的 WIDTH，除非显式覆盖。",
+  widthOverride: "实例 WIDTH",
+  widthOverrideHint:
+    "连线前请输入 1–64 位。留空可继承父模块的 WIDTH 或使用定义的默认值。现有连线两端的位宽必须一致。",
   moduleKind: "模块",
   moduleName: "模块名称",
   createModule: "将所选节点创建为模块",

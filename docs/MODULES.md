@@ -15,11 +15,17 @@ Top-level input/output nodes remain outside a group so external signal names and
 
 Definitions are stored as shared snapshots in `Document.modules`. Editing replaces one definition in a revision-checked transaction. All its instances use the replacement. Port names, order, widths and signedness are fixed during internal editing. A module node references a definition and caches its typed interface; validation requires that cache to match exactly. Edges use `source_port`, defaulting to `y` for legacy circuits. Group/place/expand are revision-checked atomic changes with Undo/Redo and durable persistence. Module changes are included in native and WebView deltas.
 
+## Width parameter
+
+Select a module instance and enter one of its existing port widths in **Default WIDTH** to enable the shared parameter. Node and operand widths equal to that default follow `WIDTH`. The MUX selector port keeps its fixed width. Concat output width is the sum of its operand widths. Start with inner definitions before enabling `WIDTH` on a wrapper. A child with the same default inherits its parent's value unless the child has an explicit override.
+
+Set **Instance WIDTH** to 1–64 bits before wiring the instance. An empty field uses the inherited or default value. Rust checks both the connected ports and the specialized internal circuit, including constant values and slice bounds. A `set_module_width` patch operation can resize an instance together with adjacent nodes or wires in one atomic edit. The nested editor shows effective widths at the ports. The Inspector labels the shared definition width when it differs from the effective internal node width.
+
 ## Execution and boundaries
 
-Verilog export emits each referenced definition once and preserves named instances, typed ports and nested connections. Clock and synchronous reset pass through definitions that contain registers, including through nested instances. Simulation, stimulus execution and full-node external HDL comparisons elaborate the hierarchy into independently scoped primitive nodes. VCD/traces expose elaborated internal signals. Module blocks do not yet display separate values for every output port.
+Verilog export preserves named instances, typed ports and nested connections. The exporter emits each referenced default definition once and each used width override as a concrete `las_width_<bits>_<definition>` module. Edit specialized logic through the shared schematic definition. Clock and synchronous reset pass through definitions that contain registers, including through nested instances. Simulation, stimulus execution and full-node external HDL comparisons elaborate the hierarchy into independently scoped primitive nodes. VCD/traces expose elaborated internal signals, and module ports display the selected sample on the canvas and in the Inspector.
 
-Recursive references, invalid interfaces, multiple drivers, incompatible widths/signedness and flattened combinational cycles are rejected. Limits are 64 definitions, 16 inputs and 16 outputs per definition, 16 nested instances, 2,000 expanded nodes and 8,000 expanded connections. A grouping selection is limited to 512 processing nodes. Parameter overrides are not implemented.
+Recursive references, invalid interfaces, multiple drivers, incompatible widths/signedness and flattened combinational cycles are rejected. Limits are 64 definitions, 16 inputs and 16 outputs per definition, 16 nested instances, 2,000 expanded nodes and 8,000 expanded connections. A grouping selection is limited to 512 processing nodes.
 
 ## Verification
 

@@ -57,6 +57,8 @@ fn preview_changes(before: &Document, after: &Document, revision: u64, label: &s
         Some(json!({
             "name": name,
             "status": if old.is_none() { "added" } else if new.is_none() { "removed" } else { "modified" },
+            "width_parameter": (old.and_then(|m| m.width_parameter) != new.and_then(|m| m.width_parameter))
+                .then(|| json!({"before":old.and_then(|m| m.width_parameter), "after":new.and_then(|m| m.width_parameter)})),
             "nodes": preview_entities(old.map_or(&empty_nodes, |m| &m.nodes), new.map_or(&empty_nodes, |m| &m.nodes)),
             "edges": preview_entities(old.map_or(&empty_edges, |m| &m.edges), new.map_or(&empty_edges, |m| &m.edges)),
         }))
@@ -79,6 +81,10 @@ pub enum Operation {
     },
     RemoveNode {
         id: String,
+    },
+    SetModuleWidth {
+        id: String,
+        width: Option<u8>,
     },
     UpdateNode {
         id: String,
@@ -295,6 +301,7 @@ fn apply_operations(document: &Document, operations: &[Operation]) -> Result<Doc
                 next.nodes.retain(|n| n.id != *id);
                 next.edges.retain(|e| e.from != *id && e.to != *id);
             }
+            Operation::SetModuleWidth { id, width } => next.set_instance_width(id, *width)?,
             Operation::UpdateNode {
                 id,
                 name,
@@ -645,6 +652,30 @@ impl Workspace {
                 self.selection = vec![id];
                 Ok(self.reply(compact))
             }
+            "module.set_width_parameter" => {
+                self.check_revision(revision(&args)?)?;
+                let name = field(&args, "definition")?;
+                let width: Option<u8> = parse(args["width"].clone())?;
+                let mut next = (*self.document).clone();
+                let definition = next
+                    .modules
+                    .get_mut(name)
+                    .ok_or("Unknown module definition")?;
+                if definition.width_parameter != width {
+                    Arc::make_mut(definition).width_parameter = width;
+                    next.validate(false)?;
+                    self.commit(next, format!("Set WIDTH for {name}"), actor);
+                }
+                Ok(self.reply(compact))
+            }
+            "module.instance_graph" => {
+                self.check_revision(revision(&args)?)?;
+                let path: Vec<String> = parse(args["path"].clone())?;
+                if path.len() > 16 {
+                    return Err("Module nesting exceeds 16 levels".into());
+                }
+                Ok(json!(self.document.instance_graph(&path)?))
+            }
             "module.explode" => {
                 self.check_revision(revision(&args)?)?;
                 let (doc, ids) = self.document.explode_module(field(&args, "id")?)?;
@@ -692,6 +723,7 @@ impl Workspace {
                 let ports = self.document.modules[&edit.definition].ports();
                 let graph = apply(&graph, &edit.operations)?;
                 let changed = ModuleDefinition {
+                    width_parameter: self.document.modules[&edit.definition].width_parameter,
                     nodes: graph.nodes,
                     edges: graph.edges,
                 };

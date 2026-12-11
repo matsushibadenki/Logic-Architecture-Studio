@@ -25,6 +25,7 @@ export interface ModulePort {
   signed: boolean;
 }
 export interface ModuleDefinition {
+  width_parameter?: number;
   nodes: Node[];
   edges: Edge[];
 }
@@ -32,6 +33,7 @@ export type NodeConfig =
   | {
       type: "module";
       definition: string;
+      width_override?: number;
       inputs: ModulePort[];
       outputs: ModulePort[];
     }

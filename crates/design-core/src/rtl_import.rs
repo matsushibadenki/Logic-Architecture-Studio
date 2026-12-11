@@ -27,7 +27,7 @@ fn statement_key(line: &str) -> Option<&str> {
     match words.next()? {
         "always" => words.nth(2),
         "assign" => words.next(),
-        module if module.starts_with("las_def_") => words.next(),
+        module if module.starts_with("las_def_") || module.starts_with("las_width_") => words.next(),
         _ => None,
     }
 }
@@ -188,7 +188,7 @@ fn merge(doc: &Document, source: &str) -> Result<Import, String> {
                         line.strip_prefix("module las_def_")
                             .and_then(|name| name.strip_suffix(" ("))
                     })
-                    .ok_or("Unknown HDL definition")?;
+                    .ok_or("Width-specialized HDL bodies must be edited in the shared module definition")?;
                 Some(name)
             };
             let graph = match definition {
@@ -206,6 +206,7 @@ fn merge(doc: &Document, source: &str) -> Result<Import, String> {
                 let changed = apply_operations(&graph, &operations)?;
                 if let Some(name) = definition {
                     let updated = ModuleDefinition {
+                        width_parameter: doc.modules[name].width_parameter,
                         nodes: changed.nodes,
                         edges: changed.edges,
                     };

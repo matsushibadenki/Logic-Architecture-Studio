@@ -80,6 +80,7 @@ impl AppAdapter for StudioAdapter {
                 let access = match name {
                     "project.inspect"
                     | "module.export_snippet"
+                    | "module.instance_graph"
                     | "project.export"
                     | "design.get_ir"
                     | "design.propose_patch"
