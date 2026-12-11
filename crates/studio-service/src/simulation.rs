@@ -435,7 +435,56 @@ impl Trace {
         annotation["revision"] = json!(self.revision);
         annotation["version"] = json!(version);
         annotation["highlight"] = json!(self.highlight);
+        if !self.origins.root_ports.is_empty() {
+            annotation["module_ports"] = self.module_port_values();
+        }
         annotation
+    }
+
+    fn format_sample_value(&self, node: &design_core::Node, bits: u64) -> String {
+        if self.radix == 16 {
+            format!(
+                "0x{bits:0width$X}",
+                width = usize::from(node.width).div_ceil(4)
+            )
+        } else {
+            node.decimal(bits)
+        }
+    }
+
+    fn module_port_values(&self) -> Value {
+        let sample = &self.samples[self.selected];
+        let format_ports = |ports: &BTreeMap<String, String>| {
+            ports
+                .iter()
+                .map(|(port, id)| {
+                    let buffer = self
+                        .document
+                        .nodes
+                        .by_id(id)
+                        .expect("elaborated port buffer");
+                    (
+                        port.clone(),
+                        self.format_sample_value(buffer, sample.values[id]),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        Value::Object(
+            self.origins
+                .root_ports
+                .iter()
+                .map(|(id, ports)| {
+                    (
+                        id.clone(),
+                        json!({
+                            "inputs": format_ports(&ports.inputs),
+                            "outputs": format_ports(&ports.outputs)
+                        }),
+                    )
+                })
+                .collect(),
+        )
     }
 
     fn root_sample(&self, native: bool) -> Value {
@@ -453,16 +502,7 @@ impl Trace {
             return sample;
         }
         let sample = &self.samples[self.selected];
-        let format = |node: &design_core::Node, bits| {
-            if self.radix == 16 {
-                format!(
-                    "0x{bits:0width$X}",
-                    width = usize::from(node.width).div_ceil(4)
-                )
-            } else {
-                node.decimal(bits)
-            }
-        };
+        let format = |node, bits| self.format_sample_value(node, bits);
         let values: BTreeMap<_, _> = self
             .document
             .nodes
@@ -852,6 +892,11 @@ mod tests {
                 }),
             )
             .unwrap();
+        let ports = &result["session"]["annotation"]["module_ports"];
+        assert_eq!(ports[&left]["outputs"], json!({"out0":"5"}));
+        assert_eq!(ports[&right]["outputs"], json!({"out0":"6"}));
+        assert_eq!(ports[&left]["inputs"], json!({"in0":"3","in1":"2"}));
+        assert!(session.native_annotation(0).get("module_ports").is_none());
         let args = json!({"expected_revision":0,"trace_id":result["session"]["id"],
             "node":"result","index":1,"cursor_index":1});
         let result = session
@@ -876,6 +921,10 @@ mod tests {
             "trace_id":args["trace_id"],"index":1,"radix":16}),
             )
             .unwrap();
+        assert_eq!(
+            hex["session"]["annotation"]["module_ports"][&right]["outputs"],
+            json!({"out0":"0x00000006"})
+        );
         assert_eq!(
             hex["session"]["annotation"]["highlight"]["scopes"][format!("/{left}/{child}")]
                 ["values"]["add"],

@@ -68,6 +68,13 @@ export type Simulation = {
     revision: number;
     values: Record<string, string>;
     register_d: Record<string, string>;
+    module_ports?: Record<
+      string,
+      {
+        inputs: Record<string, string>;
+        outputs: Record<string, string>;
+      }
+    >;
   } | null;
 };
 type Response = {
@@ -119,13 +126,16 @@ function subscribe(listener: () => void) {
     listeners.delete(listener);
   };
 }
-export function useSimulation() {
-  const trace = useSyncExternalStore(subscribe, () => simulation);
+export function useSimulation(enabled = true) {
+  const trace = useSyncExternalStore(subscribe, () =>
+    enabled ? simulation : null,
+  );
   useEffect(() => {
+    if (!enabled) return;
     void refreshSimulation();
     const timer = setInterval(() => void refreshSimulation(), 800);
     return () => clearInterval(timer);
-  }, []);
+  }, [enabled]);
   return trace;
 }
 export function sampleValue(
