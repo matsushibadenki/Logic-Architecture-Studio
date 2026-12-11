@@ -110,7 +110,6 @@ fn unique(prefix: &str, used: &mut BTreeSet<String>) -> String {
 #[derive(Default)]
 pub struct ElaborationOrigins {
     pub instances: BTreeMap<String, InstanceOrigin>,
-    pub root_ports: BTreeMap<String, InstancePorts>,
     pub node_names: BTreeMap<String, String>,
     pub nodes: BTreeMap<String, (String, String)>,
     pub edges: BTreeMap<String, (String, String)>,
@@ -126,6 +125,7 @@ pub struct InstancePorts {
 pub struct InstanceOrigin {
     pub definition: String,
     pub display_path: String,
+    pub ports: InstancePorts,
 }
 
 fn scoped(path: &str, id: &str) -> String {
@@ -223,26 +223,28 @@ impl Document {
                                 InstanceOrigin {
                                     definition: definition.clone(),
                                     display_path: format!("{parent}/{}", n.name),
+                                    ports: InstancePorts::default(),
                                 },
                             );
                         }
                         let (subin, subout) = self.expand(&def.nodes, &def.edges, &subpath)?;
                         self.stack.pop();
-                        let boundary = self.origins.as_mut().filter(|_| path.is_empty());
-                        let mut boundary = boundary
-                            .map(|origins| origins.root_ports.entry(n.id.clone()).or_default());
+                        let mut boundary = self
+                            .origins
+                            .as_mut()
+                            .and_then(|origins| origins.instances.get_mut(&subpath));
                         for p in def.nodes.iter().filter(|p| p.kind == Kind::Input) {
                             let id = &subin[&(p.id.clone(), "a".into())];
                             ins.insert((n.id.clone(), p.name.clone()), id.clone());
-                            if let Some(ports) = boundary.as_mut() {
-                                ports.inputs.insert(p.name.clone(), id.clone());
+                            if let Some(instance) = boundary.as_deref_mut() {
+                                instance.ports.inputs.insert(p.name.clone(), id.clone());
                             }
                         }
                         for p in def.nodes.iter().filter(|p| p.kind == Kind::Output) {
                             let id = &subout[&(p.id.clone(), "y".into())];
                             outs.insert((n.id.clone(), p.name.clone()), id.clone());
-                            if let Some(ports) = boundary.as_mut() {
-                                ports.outputs.insert(p.name.clone(), id.clone());
+                            if let Some(instance) = boundary.as_deref_mut() {
+                                instance.ports.outputs.insert(p.name.clone(), id.clone());
                             }
                         }
                     } else {

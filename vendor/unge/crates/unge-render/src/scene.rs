@@ -1507,6 +1507,40 @@ impl SceneIndex {
                                 color: palette.text.linear(),
                                 after_quad,
                             });
+                            let reading = labels
+                                .and_then(|label| label.port_values.as_ref())
+                                .and_then(|values| {
+                                    if output {
+                                        values.outputs.get(name)
+                                    } else {
+                                        values.inputs.get(name)
+                                    }
+                                });
+                            if let Some(value) = reading {
+                                let width = (rect.width * 0.5 - 16.0).max(1.0);
+                                let font_size =
+                                    (width / (0.65 * value.len().max(1) as f32)).min(16.0);
+                                scene.labels.push(TextLabel {
+                                    text: value.clone(),
+                                    rect: Rect {
+                                        x: rect.x
+                                            + if output {
+                                                rect.width - width - 12.0
+                                            } else {
+                                                12.0
+                                            },
+                                        y: y + 29.0,
+                                        width,
+                                        height: 19.0,
+                                    },
+                                    font_size,
+                                    right_aligned: output,
+                                    centered: false,
+                                    bold: false,
+                                    color: tone,
+                                    after_quad,
+                                });
+                            }
                         }
                     }
                 }

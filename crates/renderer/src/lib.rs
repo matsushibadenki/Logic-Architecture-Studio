@@ -200,6 +200,7 @@ fn node_labels(n: &design_core::Node) -> NodeLabels {
         state: None,
         changed_bits: None,
         next_state: None,
+        port_values: None,
         signal_width: n.width,
         title: text(&title, &title, &title),
         inputs: n
@@ -288,8 +289,9 @@ struct SignalSample {
     revision: u64,
     values: BTreeMap<String, String>,
     register_d: BTreeMap<String, String>,
+    module_ports: BTreeMap<String, PortValues>,
 }
-pub use unge_render::{CpuSurfaceFrameTimings, GpuExecutionObserver};
+pub use unge_render::{CpuSurfaceFrameTimings, GpuExecutionObserver, PortValues};
 
 pub struct Renderer {
     pub dock_target: Option<[f32; 4]>,
@@ -439,6 +441,7 @@ impl Renderer {
         revision: u64,
         values: BTreeMap<String, String>,
         register_d: BTreeMap<String, String>,
+        module_ports: BTreeMap<String, PortValues>,
         fanin: Option<FaninMarks>,
     ) {
         self.signal_sample = Some(SignalSample {
@@ -446,6 +449,7 @@ impl Renderer {
             revision,
             values,
             register_d,
+            module_ports,
         });
     }
     pub fn draw_editor(
@@ -467,6 +471,7 @@ impl Renderer {
                 label.state = None;
                 label.next_state = None;
                 label.changed_bits = None;
+                label.port_values = None;
             }
             projection.index.set_fanin_edges(None);
             self.displayed_sample_revision = None;
@@ -481,11 +486,13 @@ impl Renderer {
                 revision: sample_revision,
                 values,
                 register_d,
+                mut module_ports,
             } = self.signal_sample.take().unwrap();
             if sample_revision == revision {
                 for node in &document.nodes {
                     if let Some(label) = projection.labels.get_mut(&node.id) {
                         label.state = values.get(&node.id).cloned();
+                        label.port_values = module_ports.remove(&node.id);
                         label.next_state = register_d.get(&node.id).cloned();
                         label.changed_bits =
                             fanin.as_ref().and_then(|f| f.masks.get(&node.id)).cloned();

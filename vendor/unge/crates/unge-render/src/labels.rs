@@ -36,6 +36,14 @@ pub struct NodeLabels {
     /// Keys are stable port identifiers; translations never change connections.
     pub inputs: BTreeMap<String, LabelText>,
     pub outputs: BTreeMap<String, LabelText>,
+    pub port_values: Option<PortValues>,
+}
+
+/// Values of the named input and output pins in one sampled instance.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+pub struct PortValues {
+    pub inputs: BTreeMap<String, String>,
+    pub outputs: BTreeMap<String, String>,
 }
 pub type LabelCatalog = BTreeMap<String, NodeLabels>;
 

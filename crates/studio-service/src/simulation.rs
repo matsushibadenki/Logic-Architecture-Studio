@@ -115,11 +115,15 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn native_annotation(&self, revision: u64) -> Value {
+    pub(crate) fn native_annotation(&self, revision: u64, stimulus_version: u64) -> Value {
         self.trace
             .as_ref()
-            .filter(|t| t.revision == revision)
-            .map(|t| t.root_sample(true))
+            .filter(|t| t.revision == revision && t.matches_stimulus(stimulus_version))
+            .map(|t| {
+                let mut sample = t.root_sample(true);
+                sample["module_ports"] = t.root_module_ports();
+                sample
+            })
             .unwrap_or_else(|| json!({"values":{}, "register_d":{}, "fanin":null}))
     }
 
@@ -251,10 +255,11 @@ impl Session {
             _ => return Err("Unknown simulation method".into()),
         }
         let cursor = format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             self.trace.as_ref().map_or("none", |t| t.id.as_str()),
             self.version,
-            workspace.revision
+            workspace.revision,
+            workspace.testbench.version
         );
         if method == "simulation.state" && args["cursor"].as_str() == Some(&cursor) {
             return Ok(json!({"changed":false,"cursor":cursor}));
@@ -262,7 +267,7 @@ impl Session {
         let session = self.trace.as_ref().map(|trace| {
             json!({"id":trace.id,"revision":trace.revision,"cycles":trace.cycles,"samples":trace.samples,"selected":trace.selected,"radix":trace.radix,"fanin_mode":trace.fanin_mode,"checks":trace.checks,"external":trace.external,"testbench_version":trace.testbench_version,
                 "signals": trace.document.nodes.iter().filter(|n| matches!(n.kind, Kind::Input | Kind::Output | Kind::Register)).map(|n| json!({"id":n.id,"name":n.name,"kind":n.kind,"width":n.width,"signed":n.signed})).collect::<Vec<_>>(),
-                "annotation": if trace.revision == workspace.revision { trace.annotation(self.version) } else { Value::Null }})
+                "annotation": if trace.revision == workspace.revision { trace.annotation(self.version, workspace.testbench.version) } else { Value::Null }})
         });
         // Keep the existing GUI/MCP evaluation response fields compatible.
         let trace = self.trace.as_ref();
@@ -430,13 +435,14 @@ impl Trace {
         Ok((rows, Highlight { point, scopes }))
     }
 
-    fn annotation(&self, version: u64) -> Value {
+    fn annotation(&self, version: u64, stimulus_version: u64) -> Value {
         let mut annotation = self.root_sample(false);
         annotation["revision"] = json!(self.revision);
         annotation["version"] = json!(version);
         annotation["highlight"] = json!(self.highlight);
-        if !self.origins.root_ports.is_empty() {
-            annotation["module_ports"] = self.module_port_values();
+        if !self.origins.instances.is_empty() && self.matches_stimulus(stimulus_version) {
+            annotation["module_ports"] = self.root_module_ports();
+            annotation["module_scopes"] = self.module_scopes();
         }
         annotation
     }
@@ -452,36 +458,61 @@ impl Trace {
         }
     }
 
-    fn module_port_values(&self) -> Value {
-        let sample = &self.samples[self.selected];
-        let format_ports = |ports: &BTreeMap<String, String>| {
+    fn matches_stimulus(&self, version: u64) -> bool {
+        self.testbench_version
+            .is_none_or(|captured| captured == version)
+    }
+
+    fn boundary_value(&self, id: &str) -> String {
+        let node = self
+            .document
+            .nodes
+            .by_id(id)
+            .expect("elaborated port buffer");
+        self.format_sample_value(node, self.samples[self.selected].values[id])
+    }
+
+    fn format_ports(&self, ports: &design_core::modules::InstancePorts) -> Value {
+        let values = |ports: &BTreeMap<String, String>| {
             ports
                 .iter()
-                .map(|(port, id)| {
-                    let buffer = self
-                        .document
-                        .nodes
-                        .by_id(id)
-                        .expect("elaborated port buffer");
-                    (
-                        port.clone(),
-                        self.format_sample_value(buffer, sample.values[id]),
-                    )
-                })
+                .map(|(name, id)| (name.clone(), self.boundary_value(id)))
                 .collect::<BTreeMap<_, _>>()
         };
+        json!({"inputs": values(&ports.inputs), "outputs": values(&ports.outputs)})
+    }
+
+    fn root_module_ports(&self) -> Value {
         Value::Object(
             self.origins
-                .root_ports
+                .instances
                 .iter()
-                .map(|(id, ports)| {
-                    (
-                        id.clone(),
-                        json!({
-                            "inputs": format_ports(&ports.inputs),
-                            "outputs": format_ports(&ports.outputs)
-                        }),
-                    )
+                .filter_map(|(path, instance)| {
+                    let id = path.strip_prefix('/')?;
+                    (!id.contains('/')).then(|| (id.to_owned(), self.format_ports(&instance.ports)))
+                })
+                .collect(),
+        )
+    }
+
+    fn module_scopes(&self) -> Value {
+        Value::Object(
+            self.origins
+                .instances
+                .iter()
+                .map(|(path, instance)| {
+                    let ports = &instance.ports;
+                    let boundary: BTreeMap<_, _> = ports
+                        .inputs
+                        .values()
+                        .chain(ports.outputs.values())
+                        .map(|id| (&self.origins.nodes[id].1, self.boundary_value(id)))
+                        .collect();
+                    let mut scope = json!({"boundary":boundary});
+                    if path.trim_start_matches('/').contains('/') {
+                        scope["ports"] = self.format_ports(ports);
+                    }
+                    (path.clone(), scope)
                 })
                 .collect(),
         )
@@ -896,7 +927,31 @@ mod tests {
         assert_eq!(ports[&left]["outputs"], json!({"out0":"5"}));
         assert_eq!(ports[&right]["outputs"], json!({"out0":"6"}));
         assert_eq!(ports[&left]["inputs"], json!({"in0":"3","in1":"2"}));
-        assert!(session.native_annotation(0).get("module_ports").is_none());
+        let module_scopes = &result["session"]["annotation"]["module_scopes"];
+        let left_child = format!("/{left}/{child}");
+        let right_child = format!("/{right}/{child}");
+        assert_eq!(
+            module_scopes[&left_child]["ports"]["outputs"],
+            json!({"out0":"5"})
+        );
+        assert_eq!(
+            module_scopes[&right_child]["ports"]["outputs"],
+            json!({"out0":"6"})
+        );
+        assert_eq!(
+            module_scopes[&right_child]["boundary"],
+            json!({"in0":"3","in1":"3","out0":"6"})
+        );
+        let native = session.native_annotation(0, ws.testbench.version);
+        assert_eq!(
+            native["module_ports"][&right]["outputs"],
+            json!({"out0":"6"})
+        );
+        assert!(native.get("module_scopes").is_none());
+        assert!(session
+            .native_annotation(0, ws.testbench.version + 1)
+            .get("module_ports")
+            .is_none());
         let args = json!({"expected_revision":0,"trace_id":result["session"]["id"],
             "node":"result","index":1,"cursor_index":1});
         let result = session
@@ -912,7 +967,9 @@ mod tests {
         assert_eq!(first["masks"]["add"], "0x6");
         assert_eq!(second["masks"]["add"], "0x4");
         assert_eq!(second["display_path"], format!("/second/{child}"));
-        assert!(session.native_annotation(0)["values"].get("add").is_none());
+        assert!(session.native_annotation(0, ws.testbench.version)["values"]
+            .get("add")
+            .is_none());
         let hex = session
             .execute(
                 &ws,
@@ -924,6 +981,10 @@ mod tests {
         assert_eq!(
             hex["session"]["annotation"]["module_ports"][&right]["outputs"],
             json!({"out0":"0x00000006"})
+        );
+        assert_eq!(
+            hex["session"]["annotation"]["module_scopes"][&right_child]["boundary"]["out0"],
+            "0x00000006"
         );
         assert_eq!(
             hex["session"]["annotation"]["highlight"]["scopes"][format!("/{left}/{child}")]

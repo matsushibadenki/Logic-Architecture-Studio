@@ -6,19 +6,39 @@ import { action } from "../store";
 import { translation } from "../i18n";
 import { ports, type Operation, type Snapshot } from "../types";
 
+type ModuleLocation = {
+  definition: string;
+  instance?: string;
+};
+
 export function ModuleEditor({
   root,
   initial,
   back,
 }: {
   root: Snapshot;
-  initial: string;
+  initial: ModuleLocation;
   back: () => void;
 }) {
   const [path, setPath] = useState([initial]);
   const [selection, select] = useState<string[]>([]);
   const library = root.document.modules;
-  const name = path.at(-1)!;
+  const name = path.at(-1)!.definition;
+  const instances = path.map(({ instance }, index) => {
+    if (instance === undefined) return undefined;
+    const nodes =
+      index === 0
+        ? root.document.nodes
+        : library?.[path[index - 1].definition]?.nodes;
+    return nodes?.find((node) => node.id === instance);
+  });
+  const scope = instances.every(
+    (node, index) =>
+      node?.config?.type === "module" &&
+      node.config.definition === path[index].definition,
+  )
+    ? path.map(({ instance }) => `/${instance}`).join("")
+    : undefined;
   const definition = library?.[name];
   const graph = useMemo(
     () => definition && { ...definition, name, modules: library },
@@ -41,7 +61,7 @@ export function ModuleEditor({
   }, [graph]);
   const t = translation(root.locale);
 
-  function navigate(next: string[]) {
+  function navigate(next: ModuleLocation[]) {
     select([]);
     setPath(next);
   }
@@ -66,18 +86,23 @@ export function ModuleEditor({
     <main className="module-editor">
       <nav className="module-editor-breadcrumb" aria-label={t("modules")}>
         <button onClick={back}>{root.document.name}</button>
-        {path.map((item, index) => (
-          <span key={index}>
-            {" / "}
-            {index === path.length - 1 ? (
-              <strong aria-current="location">{item}</strong>
-            ) : (
-              <button onClick={() => navigate(path.slice(0, index + 1))}>
-                {item}
-              </button>
-            )}
-          </span>
-        ))}
+        {path.map((item, index) => {
+          const label = instances[index]?.name ?? item.definition;
+          return (
+            <span key={index}>
+              {" / "}
+              {index === path.length - 1 ? (
+                <strong aria-current="location" title={item.definition}>
+                  {label}
+                </strong>
+              ) : (
+                <button onClick={() => navigate(path.slice(0, index + 1))}>
+                  {label}
+                </button>
+              )}
+            </span>
+          );
+        })}
         <span className="toolbar-spacer" />
         <button
           disabled={!root.can_undo}
@@ -102,15 +127,25 @@ export function ModuleEditor({
             <Library snapshot={snapshot} edit={edit} scoped />
           </aside>
           <CircuitCanvas
-            key={path.join("/")}
+            key={path
+              .map((entry) => entry.instance ?? entry.definition)
+              .join("/")}
             snapshot={snapshot}
             definition={name}
+            instancePath={scope}
             edit={edit}
             select={select}
-            openModule={(child) => navigate([...path, child])}
+            openModule={(definition, instance) =>
+              navigate([...path, { definition, instance }])
+            }
           />
           <aside aria-label={t("inspector")}>
-            <Inspector snapshot={snapshot} edit={edit} scoped />
+            <Inspector
+              snapshot={snapshot}
+              edit={edit}
+              scoped
+              instancePath={scope}
+            />
           </aside>
         </div>
       ) : (

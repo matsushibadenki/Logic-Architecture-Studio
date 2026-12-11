@@ -315,11 +315,11 @@ impl Service {
             let reply = |mut response: Value| -> Result<Value, String> {
                 if req.args["scope"] == "native_delta" && req.args.get("annotation_cursor").is_some() {
                     let session = self.simulation.lock().map_err(|e| e.to_string())?;
-                    let stamp = format!("{epoch}:{}", session.version());
+                    let stamp = format!("{epoch}:{}:{}:{}", session.version(), state.revision, state.testbench.version);
                     if req.args["annotation_cursor"].as_str() != Some(&stamp) {
                         response["annotation_cursor"] = json!(stamp);
                         response["annotation_revision"] = json!(state.revision);
-                        response["annotation"] = session.native_annotation(state.revision);
+                        response["annotation"] = session.native_annotation(state.revision, state.testbench.version);
                     }
                 }
                 Ok(response)

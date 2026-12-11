@@ -42,9 +42,16 @@ import { RtlView, Experiments, download } from "./components/Views";
 const panelView = new URLSearchParams(location.search).get("panel");
 export default function App() {
   const { snapshot, busy, error, connected } = useStudio();
-  const [moduleName, openModule] = useState(() =>
-    new URLSearchParams(location.search).get("module"),
-  );
+  const [moduleLocation, setModuleLocation] = useState<{
+    definition: string;
+    instance?: string;
+  } | null>(() => {
+    const query = new URLSearchParams(location.search);
+    const definition = query.get("module");
+    return definition
+      ? { definition, instance: query.get("instance") ?? undefined }
+      : null;
+  });
   const [mode, setMode] = useState<"architecture" | "rtl" | "experiments">(
     "architecture",
   );
@@ -151,16 +158,16 @@ export default function App() {
       <IconButton icon={X} label={t("close")} onClick={clearError} />
     </div>
   ) : null;
-  if (moduleName)
+  if (moduleLocation)
     return (
       <>
         <ModuleEditor
-          key={moduleName}
+          key={moduleLocation.instance ?? moduleLocation.definition}
           root={snapshot}
-          initial={moduleName}
+          initial={moduleLocation}
           back={() => {
             if (native) void nativeAction("return_to_workspace");
-            else openModule(null);
+            else setModuleLocation(null);
           }}
         />
         {toast}
@@ -443,7 +450,12 @@ export default function App() {
         <section className="center-workspace">
           <div className="main-view">
             {mode === "architecture" ? (
-              <CircuitCanvas snapshot={snapshot} openModule={openModule} />
+              <CircuitCanvas
+                snapshot={snapshot}
+                openModule={(definition, instance) =>
+                  setModuleLocation({ definition, instance })
+                }
+              />
             ) : mode === "rtl" ? (
               <RtlView snapshot={snapshot} />
             ) : (

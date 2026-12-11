@@ -660,6 +660,12 @@ dd {
   text-align: center;
   color: var(--color-muted);
 }
+.canvas-sample-position {
+  flex: none;
+  white-space: nowrap;
+  font: 11px var(--font-mono);
+  color: var(--color-muted);
+}
 .canvas-breadcrumb {
   position: absolute;
   top: 60px;
@@ -3659,4 +3665,11 @@ html.toolbar-document,
 .candidate-status strong {
   color: var(--color-warning);
   font-size: var(--text-sm);
+}
+
+
+.rich-circuit .port text.module-port-value {
+  fill: var(--color-ink);
+  font-family: var(--font-mono);
+  pointer-events: none;
 }

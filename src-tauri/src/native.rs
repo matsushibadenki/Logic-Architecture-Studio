@@ -134,18 +134,38 @@ fn in_canvas(point: [f32; 2], rect: [f32; 4]) -> bool {
 
 pub type Shared = Arc<Mutex<Native>>;
 #[tauri::command]
-pub async fn open_module(app: tauri::AppHandle, definition: String) -> Result<(), String> {
-    let exists = app
-        .state::<super::sync::Cache>()
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|snapshot| snapshot.document.modules.contains_key(&definition));
-    if !exists {
-        return Err("Unknown module definition".into());
-    }
-    show_module_window(&app, definition).map_err(|error| error.to_string())
+pub async fn open_module(
+    app: tauri::AppHandle,
+    definition: String,
+    instance: Option<String>,
+) -> Result<(), String> {
+    let instance_name = {
+        let cache = app.state::<super::sync::Cache>();
+        let cached = cache.0.lock().unwrap();
+        let snapshot = cached.as_ref().ok_or("Workspace is not ready")?;
+        if !snapshot.document.modules.contains_key(&definition) {
+            return Err("Unknown module definition".into());
+        }
+        instance
+            .as_deref()
+            .map(|id| -> Result<String, String> {
+                let node = snapshot.document.node(id)?;
+                match &node.config {
+                    design_core::NodeConfig::Module {
+                        definition: actual, ..
+                    } if actual == &definition => Ok(node.name.clone()),
+                    _ => Err("Module instance does not match the definition".into()),
+                }
+            })
+            .transpose()?
+    };
+    show_module_window(
+        &app,
+        definition,
+        instance.as_deref(),
+        instance_name.as_deref(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -161,8 +181,16 @@ pub async fn return_to_workspace(window: tauri::WebviewWindow) -> Result<(), Str
     workspace.set_focus().map_err(|e| e.to_string())
 }
 
-fn show_module_window(app: &tauri::AppHandle, definition: String) -> tauri::Result<()> {
-    let label = format!("module-{definition}");
+fn show_module_window(
+    app: &tauri::AppHandle,
+    definition: String,
+    instance: Option<&str>,
+    instance_name: Option<&str>,
+) -> tauri::Result<()> {
+    let label = instance.map_or_else(
+        || format!("module-{definition}"),
+        |id| format!("module-instance-{id}"),
+    );
     if let Some(window) = app.get_webview_window(&label) {
         window.unminimize()?;
         return window.set_focus();
@@ -170,9 +198,19 @@ fn show_module_window(app: &tauri::AppHandle, definition: String) -> tauri::Resu
     tauri::WebviewWindowBuilder::new(
         app,
         label,
-        tauri::WebviewUrl::App(format!("index.html?module={definition}").into()),
+        tauri::WebviewUrl::App(
+            instance
+                .map_or_else(
+                    || format!("index.html?module={definition}"),
+                    |id| format!("index.html?module={definition}&instance={id}"),
+                )
+                .into(),
+        ),
     )
-    .title(definition)
+    .title(instance_name.map_or_else(
+        || definition.clone(),
+        |name| format!("{name} · {definition}"),
+    ))
     .inner_size(1180., 760.)
     .min_inner_size(740., 460.)
     .build()?;
@@ -680,7 +718,9 @@ impl Plugin<EventLoopMessage> for Input {
                                 }) {
                                     let app = self.app.clone();
                                     tauri::async_runtime::spawn(async move {
-                                        if let Err(error) = open_module(app, definition).await {
+                                        if let Err(error) =
+                                            open_module(app, definition, Some(id)).await
+                                        {
                                             eprintln!("Module editor: {error}");
                                         }
                                     });

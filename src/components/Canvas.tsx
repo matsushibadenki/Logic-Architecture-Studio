@@ -34,27 +34,44 @@ import {
   snapToGrid,
 } from "../nodeAppearance";
 import { Hint, IconButton } from "./ui";
-import { useSimulation } from "../simulation";
+import {
+  currentModuleAnnotation,
+  modulePortSample,
+  useSimulation,
+} from "../simulation";
 export function CircuitCanvas({
   snapshot,
   definition,
+  instancePath,
   edit = patch,
   select = selectNodes,
   openModule,
 }: {
   snapshot: Snapshot;
   definition?: string;
+  instancePath?: string;
   edit?: typeof patch;
   select?: (ids: string[]) => unknown;
-  openModule?: (definition: string) => void;
+  openModule?: (definition: string, instance: string) => void;
 }) {
   const trace = useSimulation();
   const sample = trace?.revision === snapshot.revision ? trace.annotation : null;
   const highlight = sample?.highlight;
   const [instance, setInstance] = useState("");
-  const scopes = useMemo(() => Object.entries(highlight?.scopes ?? {})
-    .filter(([, scope]) => scope.definition === definition), [highlight, definition]);
-  const path = definition ? instance : "";
+  const scopes = useMemo(
+    () =>
+      Object.entries(highlight?.scopes ?? {}).filter(
+        ([, scope]) => scope.definition === definition,
+      ),
+    [highlight, definition],
+  );
+  const path = definition ? (instancePath ?? instance) : "";
+  const moduleAnnotation = currentModuleAnnotation(trace, snapshot);
+  const moduleScope = definition
+    ? (instancePath ?? (instance || undefined))
+    : "";
+  const portValue = (node: Node, port: string, output: boolean) =>
+    modulePortSample(moduleAnnotation, moduleScope, node, port, output);
   const marks = highlight?.scopes[path];
   const scope = marks?.definition === (definition ?? null) ? marks : undefined;
   const tracedEdges = useMemo(() => new Set(scope?.edges), [scope]);
@@ -135,12 +152,41 @@ export function CircuitCanvas({
   function labelY(n: Node, index: number, output = false) {
     const anchor = portY(n, index, output),
       center = nodeHeight(n) / 2;
-    const top = !values
-      ? anchor - 15
-      : anchor <= center
-        ? Math.min(anchor - 15, center - 43)
-        : Math.max(anchor - 15, center + 24);
+    const hasOwnPortRows =
+      n.kind === "module" ||
+      (moduleScope && (n.kind === "input" || n.kind === "output"));
+    const top =
+      !values || hasOwnPortRows
+        ? anchor - 15
+        : anchor <= center
+          ? Math.min(anchor - 15, center - 43)
+          : Math.max(anchor - 15, center + 24);
     return top + 23;
+  }
+  function portReading(
+    node: Node,
+    port: string,
+    index: number,
+    output: boolean,
+  ) {
+    const value = portValue(node, port, output);
+    if (tiny || value === undefined) return null;
+    return (
+      <text
+        className="module-port-value"
+        x={output ? W - 12 : 12}
+        y={labelY(node, index, output) + 18}
+        textAnchor={output ? "end" : "start"}
+        style={{
+          fontSize: Math.min(
+            16,
+            (W / 2 - 14) / (0.65 * Math.max(1, value.length)),
+          ),
+        }}
+      >
+        {value}
+      </text>
+    );
   }
   const sourceNode = nodes.find((n) => n.id === source);
   const sourceOutput = sourceNode
@@ -305,12 +351,26 @@ export function CircuitCanvas({
           icon={ZoomIn}
           onClick={() => zoom(1 / 1.2)}
         />
-        {definition && scopes.length > 0 && (
-          <select className="fanin-instance" aria-label={t("faninInstance")} title={t("faninInstance")}
-            value={scope ? path : ""} onChange={event => setInstance(event.target.value)}>
+        {definition && instancePath === undefined && scopes.length > 0 && (
+          <select
+            className="fanin-instance"
+            aria-label={t("faninInstance")}
+            title={t("faninInstance")}
+            value={scope ? path : ""}
+            onChange={(event) => setInstance(event.target.value)}
+          >
             <option value="">{t("faninInstance")}</option>
-            {scopes.map(([key, marks]) => <option key={key} value={key}>{marks.display_path}</option>)}
+            {scopes.map(([key, marks]) => (
+              <option key={key} value={key}>
+                {marks.display_path}
+              </option>
+            ))}
           </select>
+        )}
+        {trace && moduleScope && moduleAnnotation?.module_scopes?.[moduleScope] && (
+          <span className="canvas-sample-position">
+            {t("modelCycle")} {trace.selected + 1} · {trace.radix === 16 ? "HEX" : "DEC"}
+          </span>
         )}
         <span className="toolbar-spacer" />
         <Hint text={t("multiSelectHint")} />
@@ -573,7 +633,7 @@ export function CircuitCanvas({
               onDoubleClick={(event) => {
                 if (n.config?.type === "module" && openModule) {
                   event.stopPropagation();
-                  openModule(n.config.definition);
+                  openModule(n.config.definition, n.id);
                 }
               }}
               onKeyDown={(e) => {
@@ -585,7 +645,7 @@ export function CircuitCanvas({
                   !e.metaKey &&
                   !e.ctrlKey
                 ) {
-                  openModule(n.config.definition);
+                  openModule(n.config.definition, n.id);
                   return;
                 }
                 if (e.key === "Enter")
@@ -770,6 +830,7 @@ export function CircuitCanvas({
                         {inputSigned(n, p) ? " s" : ""}
                       </tspan>
                     </text>
+                    {portReading(n, p, i, false)}
                     <title>
                       {p} · {width} bit
                     </title>
@@ -822,6 +883,7 @@ export function CircuitCanvas({
                     {width > 1 ? `[${width - 1}:0]` : ""}
                     {signed ? " s" : ""}
                   </text>
+                  {portReading(n, port, outputIndex, true)}
                 </g>
               ))}
               {tiny && !gate && (

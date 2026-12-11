@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { action, rpc } from "./store";
-import type { Kind } from "./types";
+import type { Kind, Node, Snapshot } from "./types";
 export type CycleInput = { reset: boolean; inputs: Record<string, string> };
 export type CycleSample = {
   reset: boolean;
@@ -23,6 +23,10 @@ type TraceScope = {
 };
 export type FaninHighlight = TracePoint & {
   scopes: Record<string, TraceScope>;
+};
+type ModulePortValues = {
+  inputs: Record<string, string>;
+  outputs: Record<string, string>;
 };
 export type Simulation = {
   id: string;
@@ -68,12 +72,10 @@ export type Simulation = {
     revision: number;
     values: Record<string, string>;
     register_d: Record<string, string>;
-    module_ports?: Record<
+    module_ports?: Record<string, ModulePortValues>;
+    module_scopes?: Record<
       string,
-      {
-        inputs: Record<string, string>;
-        outputs: Record<string, string>;
-      }
+      { boundary: Record<string, string>; ports?: ModulePortValues }
     >;
   } | null;
 };
@@ -138,6 +140,38 @@ export function useSimulation(enabled = true) {
   }, [enabled]);
   return trace;
 }
+export function currentModuleAnnotation(
+  trace: Simulation | null,
+  snapshot: Snapshot,
+) {
+  if (
+    trace?.revision !== snapshot.revision ||
+    (trace.testbench_version != null &&
+      trace.testbench_version !== snapshot.testbench?.version)
+  )
+    return undefined;
+  return trace.annotation ?? undefined;
+}
+
+export function modulePortSample(
+  annotation: ReturnType<typeof currentModuleAnnotation>,
+  scope: string | undefined,
+  node: Node,
+  port: string,
+  output: boolean,
+): string | undefined {
+  if (!annotation || scope === undefined) return undefined;
+  if (node.kind === "module") {
+    const values = scope
+      ? annotation.module_scopes?.[`${scope}/${node.id}`]?.ports
+      : annotation.module_ports?.[node.id];
+    return values?.[output ? "outputs" : "inputs"][port];
+  }
+  return scope && (node.kind === "input" || node.kind === "output")
+    ? annotation.module_scopes?.[scope]?.boundary[node.id]
+    : undefined;
+}
+
 export function sampleValue(
   trace: Simulation,
   index: number,

@@ -14,27 +14,32 @@ import {
   type NodeConfig,
   type Snapshot,
 } from "../types";
-import { useSimulation } from "../simulation";
+import {
+  currentModuleAnnotation,
+  modulePortSample,
+  useSimulation,
+} from "../simulation";
 import { translation } from "../i18n";
 import { Hint, IconButton } from "./ui";
 export function Inspector({
   snapshot,
   edit = patch,
   scoped = false,
+  instancePath,
 }: {
   snapshot: Snapshot;
   edit?: typeof patch;
   scoped?: boolean;
+  instancePath?: string;
 }) {
   const t = translation(snapshot.locale);
   const node = snapshot.document.nodes.find((n) => n.id === snapshot.selected);
-  const trace = useSimulation(node?.kind === "module" && !scoped);
-  const portValues =
-    trace?.revision === snapshot.revision &&
-    (trace.testbench_version == null ||
-      trace.testbench_version === snapshot.testbench?.version)
-      ? trace.annotation?.module_ports?.[node?.id ?? ""]
-      : undefined;
+  const scope = scoped ? instancePath : "";
+  const hasPortValues =
+    node?.kind === "module" ||
+    (scoped && (node?.kind === "input" || node?.kind === "output"));
+  const trace = useSimulation(scope !== undefined && hasPortValues);
+  const annotation = currentModuleAnnotation(trace, snapshot);
   if (!node)
     return (
       <div className="empty">
@@ -43,6 +48,12 @@ export function Inspector({
       </div>
     );
   const inputs = ports(node);
+  const outputPorts = outputs(node);
+  const portValue = (port: string, output: boolean) =>
+    modulePortSample(annotation, scope, node, port, output);
+  const hasSample =
+    inputs.some(([port]) => portValue(port, false) !== undefined) ||
+    outputPorts.some(([port]) => portValue(port, true) !== undefined);
   const moduleDefinition =
     node.config?.type === "module" ? node.config.definition : null;
   const boundary = scoped && (node.kind === "input" || node.kind === "output");
@@ -245,6 +256,7 @@ export function Inspector({
                 onClick={() =>
                   void nativeAction("open_module", {
                     definition: moduleDefinition,
+                    instance: node.id,
                   })
                 }
               />
@@ -325,7 +337,7 @@ export function Inspector({
       <div className="inspector-section">
         <div className="port-heading">
           <h3>{t("ports")}</h3>
-          {portValues && trace && (
+          {hasSample && trace && (
             <small className="port-sample-cycle">
               {t("modelCycle")} {trace.selected + 1} ·{" "}
               {trace.radix === 16 ? "HEX" : "DEC"}
@@ -337,6 +349,7 @@ export function Inspector({
         </div>
         <div className="port-table">
           {inputs.map(([port, width]) => {
+            const value = portValue(port, false);
             const edge = snapshot.document.edges.find(
               (e) => e.to === node.id && e.port === port,
             );
@@ -362,12 +375,12 @@ export function Inspector({
                 ) : (
                   <span className="warning-dot" />
                 )}
-                {portValues?.inputs[port] !== undefined && (
+                {value !== undefined && (
                   <samp
                     className="port-value"
-                    aria-label={`${t("sample")} ${portValues.inputs[port]}`}
+                    aria-label={`${t("sample")} ${value}`}
                   >
-                    {portValues.inputs[port]}
+                    {value}
                   </samp>
                 )}
               </div>
@@ -377,27 +390,30 @@ export function Inspector({
         {node.kind !== "output" ? (
           <>
             <div className="table-label">
-              {t("outputs")} <span>{outputs(node).length}</span>
+              {t("outputs")} <span>{outputPorts.length}</span>
             </div>
             <div className="port-table">
-              {outputs(node).map(([port, width, signed]) => (
-                <div key={port}>
-                  <span className="port-dot connected" />
-                  <code>
-                    {port}
-                    {signed ? " · s" : ""}
-                  </code>
-                  <span>{width}</span>
-                  {portValues?.outputs[port] !== undefined && (
-                    <samp
-                      className="port-value"
-                      aria-label={`${t("sample")} ${portValues.outputs[port]}`}
-                    >
-                      {portValues.outputs[port]}
-                    </samp>
-                  )}
-                </div>
-              ))}
+              {outputPorts.map(([port, width, signed]) => {
+                const value = portValue(port, true);
+                return (
+                  <div key={port}>
+                    <span className="port-dot connected" />
+                    <code>
+                      {port}
+                      {signed ? " · s" : ""}
+                    </code>
+                    <span>{width}</span>
+                    {value !== undefined && (
+                      <samp
+                        className="port-value"
+                        aria-label={`${t("sample")} ${value}`}
+                      >
+                        {value}
+                      </samp>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </>
         ) : null}
