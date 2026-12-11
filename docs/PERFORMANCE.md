@@ -821,3 +821,30 @@ of generated `.cpp` files in the build directory. The loop reads one
 hexadecimal value per input and vector from `inputs.hex` at runtime.
 On both simulators the generated result rows matched the unrolled
 testbench byte for byte for both vector counts.
+
+### Compiling an RTL run from saved stimuli
+
+On 2026-12-12, native macOS builds used the signed 8-bit accumulator and
+delay example, a chain of NOT gates extended from the accumulator to
+reach 64 nodes, and the saved seven-row stimulus table repeated to 256
+cycles. Both testbenches observed all 16,384 node samples and wrote VCD.
+
+Every Verilator build used the same generated design and flags, two
+C++ build jobs and a fresh build directory. The first and second runs
+for each variant are listed in execution order within that variant.
+Icarus ran once per variant. CPU time totals user and system time spent
+by the compiler and its children. Host load varied between runs.
+
+| Tool and variant | Compile wall time | Compile CPU time |
+| --- | ---: | ---: |
+| Icarus, previous | 0.284 s | 0.115 s |
+| Icarus, updated | 0.093 s | 0.034 s |
+| Verilator, previous | 111.798 s / 62.818 s | 26.871 s / 27.089 s |
+| Verilator, updated | 11.785 s / 8.779 s | 11.140 s / 10.954 s |
+
+The testbench shrank from 280,015 to 2,053 bytes, with 1,243 bytes of
+hexadecimal inputs and reset bits in a separate file. Verilator emitted
+2,000,439 → 66,820 bytes of C++. Each simulator produced identical
+sample rows and a byte-identical VCD after normalization of the date.
+Both stopped without a completion marker when the input file was
+missing, an input was incomplete or the following reset bit was absent.

@@ -1,9 +1,10 @@
 //! Run saved, validated stimulus rows against generated RTL only.
-use crate::rtl_verification::{execute, log};
+use crate::rtl_verification::{execute, log, RTL_INPUT_FILE, RTL_TESTBENCH_BYTES};
 use design_core::{testbench::CheckReport, CycleInput, CycleSample, Document, Kind, Workspace};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
+    fmt::Write,
     fs,
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -17,10 +18,7 @@ pub(crate) struct Run {
     pub comparison: Value,
     pub vcd: String,
 }
-fn bench(doc: &Document, cycles: &[CycleInput]) -> Result<String, String> {
-    if cycles.len().saturating_mul(doc.nodes.len()) > 131_072 {
-        return Err("External trace exceeds 131072 node samples; use fewer cycles".into());
-    }
+fn bench(doc: &Document, reference: &[CycleSample]) -> Result<(String, String), String> {
     let sequential = doc.nodes.iter().any(|n| n.kind == Kind::Register);
     let ports: Vec<_> = doc
         .nodes
@@ -28,7 +26,7 @@ fn bench(doc: &Document, cycles: &[CycleInput]) -> Result<String, String> {
         .filter(|n| matches!(n.kind, Kind::Input | Kind::Output))
         .collect();
     let mut text = String::from(
-        "`timescale 1ns/1ps\nmodule testbench_las_stimuli;\nreg tb_clk=0; reg tb_reset=0;\n",
+        "`timescale 1ns/1ps\nmodule testbench_las_stimuli;\nreg tb_clk=0; reg tb_reset=0;\n/* verilator tracing_off */\ninteger cycle_index, stimulus_file;\nreg [63:0] stimulus_bits;\n/* verilator tracing_on */\n",
     );
     for (i, n) in ports.iter().enumerate() {
         text += &format!(
@@ -57,32 +55,57 @@ fn bench(doc: &Document, cycles: &[CycleInput]) -> Result<String, String> {
         .map(|n| format!("dut.n_{}", n.name))
         .collect::<Vec<_>>()
         .join(",");
-    for (index, cycle) in cycles.iter().enumerate() {
-        let inputs = doc.parse_signals(&cycle.inputs, Kind::Input)?;
-        text += &format!("tb_reset={};\n", u8::from(cycle.reset));
-        for (i, n) in ports
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind == Kind::Input)
-        {
-            text += &format!("p{i}={}'h{:X};\n", n.width, inputs[&n.name]);
+    writeln!(text, "stimulus_file = $fopen(\"{RTL_INPUT_FILE}\", \"r\");")
+        .expect("write to String");
+    text += "if (stimulus_file == 0) $fatal(1, \"Could not open RTL inputs\");\n";
+    writeln!(
+        text,
+        "for (cycle_index = 0; cycle_index < {}; cycle_index = cycle_index + 1) begin",
+        reference.len()
+    )
+    .expect("write to String");
+    let input_ports: Vec<_> = ports
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.kind == Kind::Input)
+        .collect();
+    text += "if ($fscanf(stimulus_file, \"%h\", stimulus_bits) != 1) $fatal(1, \"Invalid RTL reset at cycle %0d\", cycle_index + 1);\ntb_reset = stimulus_bits[0];\n";
+    // Assign from a scratch value so older Verilator versions schedule
+    // evaluation of the logic driven by each input port.
+    for &(index, node) in &input_ports {
+        writeln!(
+            text,
+            "if ($fscanf(stimulus_file, \"%h\", stimulus_bits) != 1) $fatal(1, \"Invalid RTL input at cycle %0d\", cycle_index + 1);\np{index} = stimulus_bits[{}:0];",
+            node.width - 1
+        )
+        .expect("write to String");
+    }
+    text += if sequential {
+        "#5; tb_clk=1; #1;\n"
+    } else {
+        "#6;\n"
+    };
+    writeln!(
+        text,
+        "$display(\"LAS_SAMPLE %0d {}\",cycle_index,{signals});\n#4; tb_clk=0;\nend",
+        vec!["%h"; doc.nodes.len()].join(" ")
+    )
+    .expect("write to String");
+    text += "$fclose(stimulus_file);\n$display(\"LAS_DONE\"); $finish;\nend\nendmodule\n";
+
+    // Input node samples retain the validated bit patterns used by Rust.
+    // The file stores reset first, then the data inputs in declaration order.
+    let mut stimulus = String::new();
+    for sample in reference {
+        writeln!(stimulus, "{}", u8::from(sample.reset)).expect("write to String");
+        for &(_, node) in &input_ports {
+            writeln!(stimulus, "{:x}", sample.values[&node.id]).expect("write to String");
         }
-        text += if sequential {
-            "#5; tb_clk=1; #1;\n"
-        } else {
-            "#6;\n"
-        };
-        text += &format!(
-            "$display(\"LAS_SAMPLE {index} {}\",{});\n#4; tb_clk=0;\n",
-            vec!["%h"; doc.nodes.len()].join(" "),
-            signals
-        );
     }
-    text += "$display(\"LAS_DONE\"); $finish;\nend\nendmodule\n";
-    if text.len() > 16 * 1024 * 1024 {
-        return Err("RTL testbench exceeds 16 MiB".into());
+    if text.len() + stimulus.len() > RTL_TESTBENCH_BYTES {
+        return Err("RTL testbench and inputs exceed 16 MiB".into());
     }
-    Ok(text)
+    Ok((text, stimulus))
 }
 fn samples(doc: &Document, cycles: &[CycleInput], text: &str) -> Result<Vec<CycleSample>, String> {
     let mut samples = vec![];
@@ -176,6 +199,16 @@ fn run_source(
     engine: &str,
     source: &str,
 ) -> Result<Run, String> {
+    crate::jobs::checkpoint()?;
+    if workspace
+        .testbench
+        .rows
+        .len()
+        .saturating_mul(workspace.document.nodes.len())
+        > 131_072
+    {
+        return Err("External trace exceeds 131072 node samples; use fewer cycles".into());
+    }
     let compiler = crate::executable(match engine {
         "icarus" => "iverilog",
         "verilator" => "verilator",
@@ -188,7 +221,7 @@ fn run_source(
         None
     };
     let (cycles, reference, _) = workspace.testbench.run(&workspace.document)?;
-    let bench = bench(&workspace.document, &cycles)?;
+    let (bench, stimulus) = bench(&workspace.document, &reference)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -202,6 +235,7 @@ fn run_source(
     let result = (|| -> Result<Run, String> {
         fs::write(dir.join("design.v"), source).map_err(|e| e.to_string())?;
         fs::write(dir.join("testbench.v"), bench).map_err(|e| e.to_string())?;
+        fs::write(dir.join(RTL_INPUT_FILE), stimulus).map_err(|e| e.to_string())?;
         fs::write(
             dir.join("stimuli.json"),
             serde_json::to_vec_pretty(&workspace.testbench).map_err(|e| e.to_string())?,
@@ -486,9 +520,10 @@ mod tests {
     fn bench_and_parser_enforce_edges_limits_and_complete_known_values() {
         let w = workspace(true);
         let (cycles, reference, _) = w.testbench.run(&w.document).unwrap();
-        let text = bench(&w.document, &cycles).unwrap();
+        let (text, stimulus) = bench(&w.document, &reference).unwrap();
         assert!(text.contains("#5; tb_clk=1; #1;"));
-        assert!(text.contains("p0=8'h80;"));
+        assert_eq!(text.matches("LAS_SAMPLE").count(), 1);
+        assert_eq!(stimulus, "1\n80\n0\n80\n0\nff\n0\n1\n1\nfd\n0\nfd\n0\nfd\n");
         assert!(text.contains("$dumpvars(0,dut)"));
         let mut text = String::new();
         for (i, s) in reference.iter().enumerate() {
@@ -534,6 +569,9 @@ mod tests {
                 assert_eq!(run.checks.total, if sequential { 14 } else { 4 });
                 assert_eq!(run.checks.passed, run.checks.total);
                 assert!(run.vcd.contains("$enddefinitions"));
+                assert!(!run.vcd.contains("cycle_index"));
+                assert!(!run.vcd.contains("stimulus_file"));
+                assert!(!run.vcd.contains("stimulus_bits"));
                 assert!(
                     run.vcd.contains("#10000"),
                     "{engine}/{sequential}: {}",

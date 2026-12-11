@@ -56,8 +56,8 @@ pub(crate) fn check_run_artifacts(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-const RTL_INPUT_FILE: &str = "inputs.hex";
-const RTL_TESTBENCH_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const RTL_INPUT_FILE: &str = "inputs.hex";
+pub(crate) const RTL_TESTBENCH_BYTES: usize = 16 * 1024 * 1024;
 
 struct RtlTestbench {
     source: String,
@@ -122,7 +122,7 @@ fn testbench(
     // same fixed-width input bits, including signed values.
     text += "integer vector_index;\n";
     if !input_ports.is_empty() {
-        text += "integer stimulus_file;\n";
+        text += "integer stimulus_file;\nreg [63:0] stimulus_bits;\n";
     }
     text += "initial begin\n";
     if !input_ports.is_empty() {
@@ -136,10 +136,12 @@ fn testbench(
         vectors.len()
     )
     .expect("write to String");
-    for &(i, _) in &input_ports {
+    // Assign scanned bits explicitly so older Verilator versions update driven logic.
+    for &(i, port) in &input_ports {
         writeln!(
             text,
-            "if ($fscanf(stimulus_file, \"%h\", p{i}) != 1) $fatal(1, \"Invalid RTL input at vector %0d\", vector_index);"
+            "if ($fscanf(stimulus_file, \"%h\", stimulus_bits) != 1) $fatal(1, \"Invalid RTL input at vector %0d\", vector_index);\np{i} = stimulus_bits[{}:0];",
+            port.width - 1
         )
         .expect("write to String");
     }
