@@ -1,6 +1,6 @@
-mod rtl_import;
-mod hdl_names;
 mod evaluation;
+mod hdl_names;
+mod rtl_import;
 pub use evaluation::mux_data_port;
 mod preferences;
 pub mod testbench;

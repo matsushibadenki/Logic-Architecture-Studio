@@ -27,7 +27,9 @@ fn statement_key(line: &str) -> Option<&str> {
     match words.next()? {
         "always" => line.split_once("<=")?.0.split_ascii_whitespace().last(),
         "assign" => words.next(),
-        module if module.starts_with("las_def_") || module.starts_with("las_width_") => words.next(),
+        module if module.starts_with("las_def_") || module.starts_with("las_width_") => {
+            words.next()
+        }
         _ => None,
     }
 }

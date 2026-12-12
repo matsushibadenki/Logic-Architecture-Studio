@@ -1,11 +1,11 @@
-use crate::{labels::label_text, LabelCatalog, TextLabel, Theme};
+use crate::{LabelCatalog, TextLabel, Theme, labels::label_text};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     time::Instant,
 };
-use unge_core::{port_anchor, Command, Document, Id, Locale, Rect, SpatialIndex, Viewport};
-use unge_interaction::{Preview, MAX_SELECTION};
+use unge_core::{Command, Document, Id, Locale, Rect, SpatialIndex, Viewport, port_anchor};
+use unge_interaction::{MAX_SELECTION, Preview};
 
 const MAX_MOVED_NODES: usize = 1024;
 const MAX_REFIT_EDGES: usize = 4096;

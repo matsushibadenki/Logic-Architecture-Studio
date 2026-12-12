@@ -1,13 +1,11 @@
+mod delta;
 #[cfg(target_os = "macos")]
 mod guest_setup;
-#[cfg(target_os = "macos")]
-mod tool_guest;
-mod delta;
 mod jobs;
-pub mod netlist;
-mod netlist_cone;
 pub mod mcp;
 pub mod native_sync;
+pub mod netlist;
+mod netlist_cone;
 mod persistence;
 mod proposal_checks;
 pub mod recovery;
@@ -15,9 +13,11 @@ mod routes;
 mod rtl_stimuli;
 mod rtl_verification;
 mod simulation;
-mod tool_process;
 #[cfg(target_os = "linux")]
 mod tool_cgroup;
+#[cfg(target_os = "macos")]
+mod tool_guest;
+mod tool_process;
 #[cfg(target_os = "macos")]
 mod tool_volume;
 use design_core::Workspace;
@@ -136,21 +136,39 @@ impl Service {
                     return Err("EDA setup requires the desktop app".into());
                 }
                 if req.method == "eda.setup.start" {
-                    let action = req.args["action"].as_str().ok_or("Missing EDA setup action")?;
-                    return Ok(json!(guest_setup::start(&self.guest_setup, &self.root, action)?));
+                    let action = req.args["action"]
+                        .as_str()
+                        .ok_or("Missing EDA setup action")?;
+                    return Ok(json!(guest_setup::start(
+                        &self.guest_setup,
+                        &self.root,
+                        action
+                    )?));
                 }
-                return Ok(json!(*self.guest_setup.lock().map_err(|error| error.to_string())?));
+                return Ok(json!(*self
+                    .guest_setup
+                    .lock()
+                    .map_err(|error| error.to_string())?));
             }
             if req.method == "eda.settings.set" {
                 if req.actor != "gui" {
                     return Err("EDA settings require the desktop app".into());
                 }
-                let enabled = req.args["enabled"].as_bool().ok_or("Missing EDA backend selection")?;
+                let enabled = req.args["enabled"]
+                    .as_bool()
+                    .ok_or("Missing EDA backend selection")?;
                 let _guard = self.state.lock().map_err(|error| error.to_string())?;
                 tool_guest::save(&self.root, enabled)?;
                 return Ok(json!({"enabled":enabled}));
             }
-            if matches!(req.method.as_str(), "tools.status" | "verify.rtl" | "verify.formal" | "synthesis.run" | "simulation.rtl_testbench") {
+            if matches!(
+                req.method.as_str(),
+                "tools.status"
+                    | "verify.rtl"
+                    | "verify.formal"
+                    | "synthesis.run"
+                    | "simulation.rtl_testbench"
+            ) {
                 return tool_guest::scoped(&self.root, || self.execute_inner(req));
             }
         }
@@ -168,7 +186,9 @@ impl Service {
         let native_base = (compact && req.actor == "native")
             .then(|| req.args["native_cursor"].as_str().map(str::to_owned))
             .flatten();
-        let expected_testbench_version = req.args.get("expected_testbench_version")
+        let expected_testbench_version = req
+            .args
+            .get("expected_testbench_version")
             .filter(|_| compact && req.args["method"] == "design.apply_patch")
             .map(|value| value.as_u64().ok_or("Invalid stimulus table version"))
             .transpose()?;
@@ -314,13 +334,21 @@ impl Service {
             let cursor = journal.cursor();
             // Canvas annotations have their own cursor; selecting a trace never advances design history.
             let reply = |mut response: Value| -> Result<Value, String> {
-                if req.args["scope"] == "native_delta" && req.args.get("annotation_cursor").is_some() {
+                if req.args["scope"] == "native_delta"
+                    && req.args.get("annotation_cursor").is_some()
+                {
                     let session = self.simulation.lock().map_err(|e| e.to_string())?;
-                    let stamp = format!("{epoch}:{}:{}:{}", session.version(), state.revision, state.testbench.version);
+                    let stamp = format!(
+                        "{epoch}:{}:{}:{}",
+                        session.version(),
+                        state.revision,
+                        state.testbench.version
+                    );
                     if req.args["annotation_cursor"].as_str() != Some(&stamp) {
                         response["annotation_cursor"] = json!(stamp);
                         response["annotation_revision"] = json!(state.revision);
-                        response["annotation"] = session.native_annotation(state.revision, state.testbench.version);
+                        response["annotation"] =
+                            session.native_annotation(state.revision, state.testbench.version);
                     }
                 }
                 Ok(response)
@@ -485,8 +513,10 @@ fn validate_request(method: &str, args: &Value) -> Result<(), String> {
 pub fn call(root: &Path, request: &Request) -> Result<Value, String> {
     let mut stream = UnixStream::connect(socket_path(root))
         .map_err(|e| format!("Start Design Core first (npm run core): {e}"))?;
-    let timeout = if matches!(request.method.as_str(), "verify.rtl" | "simulation.rtl_testbench")
-        && request.args["engine"] == "verilator"
+    let timeout = if matches!(
+        request.method.as_str(),
+        "verify.rtl" | "simulation.rtl_testbench"
+    ) && request.args["engine"] == "verilator"
     {
         rtl_verification::VERILATOR_WALL_LIMIT + Duration::from_secs(15)
     } else {
@@ -652,22 +682,35 @@ mod tests {
                 .unwrap()["changed"],
             false
         );
-        let native = service.execute(request("project.sync", json!({
-            "scope":"native_delta","cursor":delta["cursor"],"annotation_cursor":null
-        }))).unwrap();
+        let native = service
+            .execute(request(
+                "project.sync",
+                json!({
+                    "scope":"native_delta","cursor":delta["cursor"],"annotation_cursor":null
+                }),
+            ))
+            .unwrap();
         assert_eq!(native["changed"], false);
         assert_eq!(native["annotation"]["values"]["result"], "7");
         service.execute(request("simulation.highlight_fanin", json!({
             "expected_revision":0,"cursor_index":1,"node":"add","index":1,"trace_id":trace["session"]["id"]
         }))).unwrap();
-        let poll = |stamp: &Value| service.execute(request("project.sync",json!({
+        let poll =
+            |stamp: &Value| {
+                service.execute(request("project.sync",json!({
             "scope":"native_delta","cursor":native["cursor"],"annotation_cursor":stamp
-        }))).unwrap();
+        }))).unwrap()
+            };
         let marked = poll(&native["annotation_cursor"]);
         assert_eq!(marked["changed"], false);
-        assert_eq!(marked["annotation"]["fanin"]["edges"], json!(["a_add","b_add"]));
+        assert_eq!(
+            marked["annotation"]["fanin"]["edges"],
+            json!(["a_add", "b_add"])
+        );
         assert_eq!(marked["annotation"]["fanin"]["masks"]["add"], "0x4");
-        assert!(poll(&marked["annotation_cursor"]).get("annotation").is_none());
+        assert!(poll(&marked["annotation_cursor"])
+            .get("annotation")
+            .is_none());
         let selected=service.execute(request("simulation.select",json!({"expected_revision":0,"trace_id":trace["session"]["id"],"index":0,"radix":16}))).unwrap();
         assert_eq!(
             selected["session"]["annotation"]["values"]["result"],

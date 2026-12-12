@@ -294,7 +294,10 @@ impl Document {
         let mut registers = BTreeMap::new();
         for node in self.nodes.iter().filter(|n| n.kind == Kind::Register) {
             let bits = match previous {
-                Some(sample) => *sample.values.get(&node.id).ok_or("Missing register sample")?,
+                Some(sample) => *sample
+                    .values
+                    .get(&node.id)
+                    .ok_or("Missing register sample")?,
                 None => 0,
             };
             registers.insert(node.id.clone(), bits);

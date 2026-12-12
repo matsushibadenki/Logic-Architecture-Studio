@@ -11,7 +11,7 @@
     "core": "cargo run -p studio-service --bin logic-service",
     "mcp": "cargo run -q -p studio-service --bin logic-mcp",
     "test": "cargo test -p design-core -p studio-service",
-    "check": "npm run build && cargo test -p design-core -p studio-service",
+    "check": "npm run build && cargo fmt --all -- --check && node scripts/check-workspace.mjs && cargo clippy --workspace --all-targets --locked -- -D warnings",
     "bundle": "tauri build --features custom-protocol",
     "format": "prettier --write src tokens.css vite.config.ts && cargo fmt --all",
     "test:sync": "node --experimental-strip-types --test tests/web-sync.test.ts"
