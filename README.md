@@ -202,3 +202,5 @@ Icarus（iverilog/vvp）またはVerilatorをインストールしてくださ�
 [回路JSON](examples/ripple-counter-2bit.json)と[刺激表CSV](examples/ripple-counter-2bit-stimuli.csv)を使います。Web版の「設計を開く」またはMCPの `project.import` で回路を読み込み、「結果 → 信号評価 → 入力表」でCSVをインポートします。RustまたはIcarus Verilogを選んで実行できます。
 
 各DフリップフロップのQ̅を自身のDに戻し、下位段のQ̅を上位段のCLKへ接続しています。下位段のQが1から0へ変わると上位段が反転し、出力 `count` は `00 → 01 → 10 → 11 → 00` と進みます。11行目はCLKをLowに固定してPRをアサートし、`11` にセットします。13行目は同じクロックレベルでCLRをアサートし、`00` にクリアします。12・14行目では端子を解除しても値を保持し、15行目からカウントを再開します。
+
+![macOS版の回路図記号モードで表示した2ビットリップルカウンタ。2段のDフリップフロップのQ̅帰還とCLK・PR・CLRの配線](docs/images/ripple-counter-2bit.jpg)
