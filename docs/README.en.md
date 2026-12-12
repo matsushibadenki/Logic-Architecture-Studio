@@ -47,3 +47,7 @@ Select processing nodes and use **Create module from selection**. Shift/⌘/Ctrl
 Click a module in the library to place an independent instance. Group instances together with other nodes to build nested modules. Inspect the recursive tree in the inspector, or use **Expand module into nodes** to edit one instance without changing its definition or other instances; regroup under a new name afterward. Undo/Redo and restart persistence include the library and nested structure.
 
 Verilog export preserves reachable module definitions and named instances. Full-node simulation comparisons use the elaborated circuit. Limits: 64 definitions, 16 ports per side, 16 nesting levels, 2,000 expanded nodes / 8,000 edges. See [module semantics and QA](MODULES.md).
+
+## Two-bit ripple counter
+
+Import the [circuit JSON](../examples/ripple-counter-2bit.json), then load the [stimulus CSV](../examples/ripple-counter-2bit-stimuli.csv) from **Results → Evaluate → Stimulus table**. Run it with Rust or Icarus Verilog. Each flip-flop feeds its Q̅ back to D, and the low bit's Q̅ clocks the high bit. The count wraps `00 → 01 → 10 → 11 → 00`. Rows 11 and 13 assert preset and clear with CLK held low, and rows 12 and 14 check that the new value holds after release.

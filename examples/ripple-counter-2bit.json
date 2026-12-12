@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "document": {
+    "name": "RippleCounter2Bit",
+    "nodes": [
+      { "id": "clock", "name": "clk_in", "kind": "input", "width": 1, "x": 0, "y": 0 },
+      { "id": "preset", "name": "preset_n", "kind": "input", "width": 1, "x": 0, "y": 350 },
+      { "id": "clear", "name": "clear_n", "kind": "input", "width": 1, "x": 0, "y": 700 },
+      { "id": "ff_lsb", "name": "ff_lsb", "kind": "register", "width": 1, "x": 416, "y": 0 },
+      { "id": "ff_msb", "name": "ff_msb", "kind": "register", "width": 1, "x": 880, "y": 0 },
+      {
+        "id": "pack",
+        "name": "pack_count",
+        "kind": "concat",
+        "width": 2,
+        "config": { "type": "concat", "high_width": 1, "low_width": 1 },
+        "x": 1330,
+        "y": 0
+      },
+      { "id": "count", "name": "count", "kind": "output", "width": 2, "x": 1730, "y": 0 }
+    ],
+    "edges": [
+      { "id": "clock_lsb", "from": "clock", "to": "ff_lsb", "port": "clk" },
+      { "id": "toggle_lsb", "from": "ff_lsb", "source_port": "qn", "to": "ff_lsb", "port": "d" },
+      { "id": "toggle_msb", "from": "ff_msb", "source_port": "qn", "to": "ff_msb", "port": "d" },
+      { "id": "ripple_clock", "from": "ff_lsb", "source_port": "qn", "to": "ff_msb", "port": "clk" },
+      { "id": "preset_lsb", "from": "preset", "to": "ff_lsb", "port": "pr" },
+      { "id": "preset_msb", "from": "preset", "to": "ff_msb", "port": "pr" },
+      { "id": "clear_lsb", "from": "clear", "to": "ff_lsb", "port": "clr" },
+      { "id": "clear_msb", "from": "clear", "to": "ff_msb", "port": "clr" },
+      { "id": "bit_low", "from": "ff_lsb", "to": "pack", "port": "lo" },
+      { "id": "bit_high", "from": "ff_msb", "to": "pack", "port": "hi" },
+      { "id": "count_bus", "from": "pack", "to": "count", "port": "a" }
+    ]
+  }
+}

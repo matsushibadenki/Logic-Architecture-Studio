@@ -475,6 +475,45 @@ mod tests {
         .unwrap();
         w
     }
+
+    fn ripple_counter_workspace() -> Workspace {
+        let project: Value =
+            serde_json::from_str(include_str!("../../../examples/ripple-counter-2bit.json"))
+                .unwrap();
+        let mut w = Workspace::default();
+        w.document = Arc::new(serde_json::from_value(project["document"].clone()).unwrap());
+        Arc::make_mut(&mut w.testbench).rows = design_core::testbench::Testbench::import_csv(
+            &w.document,
+            include_str!("../../../examples/ripple-counter-2bit-stimuli.csv"),
+        )
+        .unwrap();
+        w
+    }
+
+    #[test]
+    fn ripple_counter_counts_wraps_and_honors_async_controls() {
+        let w = ripple_counter_workspace();
+        let (cycles, samples, checks) = w.testbench.run(&w.document).unwrap();
+        assert_eq!(checks.passed, 17);
+        let expected = [0, 0, 1, 1, 2, 2, 3, 3, 0, 0, 3, 3, 0, 0, 1, 1, 2];
+        for (sample, count) in samples.iter().zip(expected) {
+            assert_eq!(sample.outputs["count"], count.to_string());
+            assert_eq!(sample.registers["ff_lsb"], (count & 1).to_string());
+            assert_eq!(sample.registers["ff_msb"], (count >> 1).to_string());
+        }
+        assert!(cycles[9..14].iter().all(|row| row.inputs["clk_in"] == "0"));
+    }
+
+    #[test]
+    #[ignore = "Requires installed Icarus"]
+    fn ripple_counter_export_matches_rust_in_icarus() {
+        let root = Root::new("ripple-counter");
+        let w = ripple_counter_workspace();
+        let result = run(&root.0, &w, "icarus").unwrap();
+        assert_eq!(result.checks.passed, 17);
+        assert_eq!(result.comparison["success"], true, "{}", result.comparison);
+        assert_eq!(result.comparison["passed"], 17 * w.document.nodes.len());
+    }
     #[test]
     #[ignore = "Requires installed Icarus, Verilator and C++ compiler"]
     fn gate_symbols_rtl_matches_independent_truth_table() {

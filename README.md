@@ -196,3 +196,9 @@ Icarus（iverilog/vvp）またはVerilatorをインストールしてくださ�
 **English:** Select Rust, Icarus Verilog or Verilator in the saved stimulus table. Signed inputs/expectations, registers and synchronous reset are supported. Actual RTL samples are compared against every Rust node and the specified output expectations. Tables, waveforms and canvas use RTL observations; VCD export preserves the simulator’s event trace. Inputs repeat every 10 ns, clock rises at +5 ns, comparison occurs at +6 ns. This is not physical timing analysis. X/Z at comparison points and stale runs are rejected.
 
 **简体中文：** 在已保存的激励表中选择Rust、Icarus Verilog或Verilator。支持负十进制输入/期望值、寄存器和同步复位。RTL实测值与所有Rust节点和输出期望值分别比较，表格、波形和画布使用RTL实测值。VCD保留仿真器的事件轨迹。输入间隔10 ns，上升沿+5 ns，比较点+6 ns。这不是物理时序分析；拒绝比较点的X/Z以及运行期间已过时的结果。
+
+## 2ビットのリップルカウンタ
+
+[回路JSON](examples/ripple-counter-2bit.json)と[刺激表CSV](examples/ripple-counter-2bit-stimuli.csv)を使います。Web版の「設計を開く」またはMCPの `project.import` で回路を読み込み、「結果 → 信号評価 → 入力表」でCSVをインポートします。RustまたはIcarus Verilogを選んで実行できます。
+
+各DフリップフロップのQ̅を自身のDに戻し、下位段のQ̅を上位段のCLKへ接続しています。下位段のQが1から0へ変わると上位段が反転し、出力 `count` は `00 → 01 → 10 → 11 → 00` と進みます。11行目はCLKをLowに固定してPRをアサートし、`11` にセットします。13行目は同じクロックレベルでCLRをアサートし、`00` にクリアします。12・14行目では端子を解除しても値を保持し、15行目からカウントを再開します。
