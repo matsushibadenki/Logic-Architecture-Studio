@@ -12,6 +12,98 @@ pub fn mux_data_port(selector: u64) -> &'static str {
     }
 }
 
+/// Sampled bits with a mask for unknown bits. Unknown bits carry no numeric value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LogicValue {
+    pub bits: u64,
+    pub unknown: u64,
+}
+
+pub type SignalSample = BTreeMap<String, LogicValue>;
+
+impl LogicValue {
+    const X: Self = Self {
+        bits: 0,
+        unknown: 1,
+    };
+
+    pub fn known(bits: u64) -> Self {
+        Self { bits, unknown: 0 }
+    }
+
+    fn bounded(self, width: u8) -> Self {
+        Self {
+            bits: self.bits & !self.unknown & mask(width),
+            unknown: self.unknown & mask(width),
+        }
+    }
+
+    fn inverted(self) -> Self {
+        Self {
+            bits: !self.bits & !self.unknown,
+            unknown: self.unknown,
+        }
+    }
+
+    fn and(self, rhs: Self) -> Self {
+        let bits = self.bits & rhs.bits;
+        Self {
+            bits,
+            unknown: ((self.bits | self.unknown) & (rhs.bits | rhs.unknown)) & !bits,
+        }
+    }
+
+    fn or(self, rhs: Self) -> Self {
+        let bits = self.bits | rhs.bits;
+        Self {
+            bits,
+            unknown: (self.unknown | rhs.unknown) & !bits,
+        }
+    }
+
+    fn xor(self, rhs: Self) -> Self {
+        let unknown = self.unknown | rhs.unknown;
+        Self {
+            bits: (self.bits ^ rhs.bits) & !unknown,
+            unknown,
+        }
+    }
+
+    fn choose(self, yes: Self, no: Self) -> Self {
+        match (self.bits, self.unknown) {
+            (1, _) => yes,
+            (0, 0) => no,
+            _ => {
+                let unknown = yes.unknown | no.unknown | (yes.bits ^ no.bits);
+                Self {
+                    bits: yes.bits & !unknown,
+                    unknown,
+                }
+            }
+        }
+    }
+
+    fn eq_literal(self, literal: u64) -> Self {
+        if (self.bits ^ literal) & !self.unknown != 0 {
+            Self::known(0)
+        } else if self.unknown != 0 {
+            Self::X
+        } else {
+            Self::known(1)
+        }
+    }
+
+    fn rising_from(self, previous: Self) -> bool {
+        (self.bits == 1 && previous.bits != 1) || (self == Self::X && previous == Self::known(0))
+    }
+
+    fn falling_from(self, previous: Self) -> bool {
+        self.inverted()
+            .bounded(1)
+            .rising_from(previous.inverted().bounded(1))
+    }
+}
+
 pub(crate) struct EvaluationPlan<'a> {
     document: &'a Document,
     order: Vec<&'a Node>,
@@ -28,34 +120,46 @@ struct Register<'a> {
 }
 
 impl Register<'_> {
-    fn forced_value(
-        &self,
-        document: &Document,
-        values: &BTreeMap<String, u64>,
-    ) -> Result<Option<u64>, String> {
-        let asserted =
-            |edge: Option<&Edge>| edge.is_some_and(|edge| document.edge_value(edge, values) == 0);
-        match (asserted(self.preset), asserted(self.clear)) {
-            (true, true) => Err(format!("{}: PR and CLR cannot both be low", self.node.name)),
-            (true, false) => Ok(Some(mask(self.node.width))),
-            (false, true) => Ok(Some(0)),
-            (false, false) => Ok(None),
-        }
+    fn controls(&self, doc: &Document, values: &SignalSample) -> [LogicValue; 3] {
+        let read = |edge: Option<&Edge>, default| {
+            edge.map_or(default, |edge| doc.observed_edge(edge, values))
+        };
+        [
+            read(self.clock, LogicValue::known(0)),
+            read(self.preset, LogicValue::known(1)),
+            read(self.clear, LogicValue::known(1)),
+        ]
     }
 
     fn capture(
         &self,
-        plan: &EvaluationPlan<'_>,
-        values: &BTreeMap<String, u64>,
+        doc: &Document,
+        values: &SignalSample,
+        controls: [LogicValue; 3],
         shared_reset: bool,
-    ) -> u64 {
-        if self.reset.map_or(shared_reset, |reset| {
-            plan.document.edge_value(reset, values) != 0
-        }) {
-            0
-        } else {
-            plan.document.edge_value(self.data, values)
+    ) -> Result<LogicValue, String> {
+        let [_, preset, clear] = controls;
+        if clear == LogicValue::known(0) {
+            if preset == LogicValue::known(0) {
+                return Err(format!("{}: PR and CLR cannot both be low", self.node.name));
+            }
+            return Ok(preset.choose(
+                LogicValue::known(0),
+                LogicValue {
+                    bits: 0,
+                    unknown: mask(self.node.width),
+                },
+            ));
         }
+        if preset == LogicValue::known(0) {
+            return Ok(LogicValue::known(mask(self.node.width)));
+        }
+        let reset = self
+            .reset
+            .map_or(LogicValue::known(u64::from(shared_reset)), |edge| {
+                doc.observed_edge(edge, values)
+            });
+        Ok(reset.choose(LogicValue::known(0), doc.observed_edge(self.data, values)))
     }
 }
 
@@ -111,14 +215,22 @@ impl<'a> EvaluationPlan<'a> {
     fn values(
         &self,
         inputs: &BTreeMap<String, u64>,
-        registers: &BTreeMap<String, u64>,
+        registers: &SignalSample,
     ) -> Result<BTreeMap<String, u64>, String> {
-        let mut values: BTreeMap<String, u64> = BTreeMap::new();
+        known_values(self.observe(inputs, registers)?)
+    }
+
+    fn observe(
+        &self,
+        inputs: &BTreeMap<String, u64>,
+        registers: &SignalSample,
+    ) -> Result<SignalSample, String> {
+        let mut values = SignalSample::new();
         for n in &self.order {
             let id = &n.id;
             let get = |port: &str| {
                 self.document
-                    .edge_value(self.drivers[&(id.as_str(), port)], &values)
+                    .observed_edge(self.drivers[&(id.as_str(), port)], &values)
             };
             let value = match n.kind {
                 Kind::Module => return Err("Unelaborated module".into()),
@@ -129,46 +241,76 @@ impl<'a> EvaluationPlan<'a> {
                     if value > mask(n.width) {
                         return Err(format!("Input {} exceeds unsigned {}-bit range; use an explicit width conversion", n.name, n.width));
                     }
-                    value
+                    LogicValue::known(value)
                 }
                 Kind::Constant => match &n.config {
-                    NodeConfig::Constant { value } => n.parse_value(value)?,
+                    NodeConfig::Constant { value } => LogicValue::known(n.parse_value(value)?),
                     _ => unreachable!(),
                 },
                 Kind::Slice => match n.config {
-                    NodeConfig::Slice { lsb, .. } => get("a") >> lsb,
-                    _ => unreachable!(),
-                },
-                Kind::Concat => match n.config {
-                    NodeConfig::Concat { low_width, .. } => (get("hi") << low_width) | get("lo"),
-                    _ => unreachable!(),
-                },
-                Kind::ZeroExtend => get("a"),
-                Kind::SignExtend => match n.config {
-                    NodeConfig::SignExtend { input_width } => {
-                        let value = get("a");
-                        if value & (1u64 << (input_width - 1)) != 0 {
-                            value | (mask(n.width) ^ mask(input_width))
-                        } else {
-                            value
+                    NodeConfig::Slice { lsb, .. } => {
+                        let a = get("a");
+                        LogicValue {
+                            bits: a.bits >> lsb,
+                            unknown: a.unknown >> lsb,
                         }
                     }
                     _ => unreachable!(),
                 },
+                Kind::Concat => match n.config {
+                    NodeConfig::Concat { low_width, .. } => {
+                        let (hi, lo) = (get("hi"), get("lo"));
+                        LogicValue {
+                            bits: (hi.bits << low_width) | lo.bits,
+                            unknown: (hi.unknown << low_width) | lo.unknown,
+                        }
+                    }
+                    _ => unreachable!(),
+                },
+                Kind::SignExtend => match n.config {
+                    NodeConfig::SignExtend { input_width } => {
+                        let mut a = get("a");
+                        let sign = 1 << (input_width - 1);
+                        let padding = mask(n.width) ^ mask(input_width);
+                        if a.bits & sign != 0 {
+                            a.bits |= padding;
+                        }
+                        if a.unknown & sign != 0 {
+                            a.unknown |= padding;
+                        }
+                        a
+                    }
+                    _ => unreachable!(),
+                },
                 Kind::Register => registers[id],
-                Kind::Output => get("a"),
-                Kind::Add => get("a").wrapping_add(get("b")),
-                Kind::Sub => get("a").wrapping_sub(get("b")),
-                Kind::And => get("a") & get("b"),
-                Kind::Nand => !(get("a") & get("b")),
-                Kind::Nor => !(get("a") | get("b")),
-                Kind::Xnor => !(get("a") ^ get("b")),
-                Kind::Or => get("a") | get("b"),
-                Kind::Xor => get("a") ^ get("b"),
-                Kind::Not => !get("a"),
-                Kind::Mux => get(mux_data_port(get("sel"))),
+                Kind::ZeroExtend | Kind::Output => get("a"),
+                Kind::Add | Kind::Sub => {
+                    let (a, b) = (get("a"), get("b"));
+                    if a.unknown | b.unknown != 0 {
+                        LogicValue {
+                            bits: 0,
+                            unknown: mask(n.width),
+                        }
+                    } else if n.kind == Kind::Add {
+                        LogicValue::known(a.bits.wrapping_add(b.bits))
+                    } else {
+                        LogicValue::known(a.bits.wrapping_sub(b.bits))
+                    }
+                }
+                Kind::And => get("a").and(get("b")),
+                Kind::Nand => get("a").and(get("b")).inverted(),
+                Kind::Nor => get("a").or(get("b")).inverted(),
+                Kind::Xnor => get("a").xor(get("b")).inverted(),
+                Kind::Or => get("a").or(get("b")),
+                Kind::Xor => get("a").xor(get("b")),
+                Kind::Not => get("a").inverted(),
+                Kind::Mux => {
+                    let sel = get("sel");
+                    sel.eq_literal(0)
+                        .choose(get("d0"), sel.eq_literal(1).choose(get("d1"), get("d2")))
+                }
             };
-            values.insert(id.clone(), value & mask(n.width));
+            values.insert(id.clone(), value.bounded(n.width));
         }
         Ok(values)
     }
@@ -191,28 +333,30 @@ impl<'a> EvaluationPlan<'a> {
             .collect()
     }
 
-    // Settle simultaneous captures and asynchronous overrides before checking derived events again.
+    // Evaluate each wave from a single snapshot, like nonblocking RTL updates.
     fn settle_registers(
         &self,
         regs: &[Register<'_>],
-        levels: &mut [bool],
-        states: &mut BTreeMap<String, u64>,
+        levels: &mut [[LogicValue; 3]],
+        states: &mut SignalSample,
         inputs: &BTreeMap<String, u64>,
-        mut values: BTreeMap<String, u64>,
+        mut values: SignalSample,
         reset: bool,
-    ) -> Result<BTreeMap<String, u64>, String> {
+    ) -> Result<SignalSample, String> {
         for wave in 0..=64 {
             let mut changed = false;
-            for (reg, level) in regs.iter().zip(levels.iter_mut()) {
-                let high = reg
-                    .clock
-                    .is_some_and(|clock| self.document.edge_value(clock, &values) != 0);
-                let rising = high && !*level;
-                *level = high;
-                let next = reg
-                    .forced_value(self.document, &values)?
-                    .or_else(|| rising.then(|| reg.capture(self, &values, reset)));
-                if let Some(next) = next {
+            for (reg, previous) in regs.iter().zip(levels.iter_mut()) {
+                let controls = reg.controls(self.document, &values);
+                let [clock, preset, clear] = controls;
+                let triggered = clock.rising_from(previous[0])
+                    || preset.falling_from(previous[1])
+                    || clear.falling_from(previous[2]);
+                *previous = controls;
+                if preset == LogicValue::known(0) && clear == LogicValue::known(0) {
+                    return Err(format!("{}: PR and CLR cannot both be low", reg.node.name));
+                }
+                if triggered {
+                    let next = reg.capture(self.document, &values, controls, reset)?;
                     let state = states.get_mut(&reg.node.id).expect("register state");
                     changed |= *state != next;
                     *state = next;
@@ -224,10 +368,23 @@ impl<'a> EvaluationPlan<'a> {
             if wave == 64 {
                 return Err("Wired register controls did not settle within 64 event waves".into());
             }
-            values = self.values(inputs, states)?;
+            values = self.observe(inputs, states)?;
         }
         unreachable!()
     }
+}
+
+fn known_values(values: SignalSample) -> Result<BTreeMap<String, u64>, String> {
+    values
+        .into_iter()
+        .map(|(id, value)| {
+            if value.unknown == 0 {
+                Ok((id, value.bits))
+            } else {
+                Err(format!("{id} contains X/Z"))
+            }
+        })
+        .collect()
 }
 
 impl Document {
@@ -241,6 +398,17 @@ impl Document {
             }
         }
         bits
+    }
+
+    fn observed_edge(&self, edge: &Edge, values: &SignalSample) -> LogicValue {
+        let value = values[&edge.from];
+        if edge.source_port == "qn" {
+            let source = self.nodes.by_id(&edge.from).expect("validated source");
+            if source.kind == Kind::Register {
+                return value.inverted().bounded(source.width);
+            }
+        }
+        value
     }
 
     pub fn evaluate(
@@ -291,42 +459,64 @@ impl Document {
         previous: Option<&CycleSample>,
     ) -> Result<BTreeMap<String, u64>, String> {
         let inputs = self.parse_signals(&cycle.inputs, Kind::Input)?;
-        let mut registers = BTreeMap::new();
-        for node in self.nodes.iter().filter(|n| n.kind == Kind::Register) {
-            let bits = match previous {
-                Some(sample) => *sample
-                    .values
-                    .get(&node.id)
-                    .ok_or("Missing register sample")?,
-                None => 0,
-            };
-            registers.insert(node.id.clone(), bits);
-        }
         let plan = EvaluationPlan::new(self)?;
-        let values = plan.values(&inputs, &registers)?;
         let regs = plan.registers();
-        let mut levels = regs
-            .iter()
-            .map(|reg| {
-                previous
-                    .zip(reg.clock)
-                    .is_some_and(|(sample, clock)| self.edge_value(clock, &sample.values) != 0)
-            })
-            .collect::<Vec<_>>();
-        plan.settle_registers(
+        let mut registers = initial_registers(&regs);
+        let mut levels = vec![[LogicValue::X; 3]; regs.len()];
+        if let Some(sample) = previous {
+            let prior: SignalSample = sample
+                .values
+                .iter()
+                .map(|(id, &bits)| (id.clone(), LogicValue::known(bits)))
+                .collect();
+            for (reg, level) in regs.iter().zip(&mut levels) {
+                *level = reg.controls(self, &prior);
+                registers.insert(reg.node.id.clone(), prior[&reg.node.id]);
+            }
+        }
+        let values = plan.observe(&inputs, &registers)?;
+        let observed = plan.settle_registers(
             &regs,
             &mut levels,
             &mut registers,
             &inputs,
             values,
             cycle.reset,
-        )
+        )?;
+        // Omit X values from the numeric fan-in view before initialization.
+        Ok(observed
+            .into_iter()
+            .filter_map(|(id, value)| (value.unknown == 0).then_some((id, value.bits)))
+            .collect())
     }
 
     pub fn simulate_cycles(&self, cycles: &[CycleInput]) -> Result<Vec<CycleSample>, String> {
         if self.has_modules() {
-            return self.flatten()?.simulate_cycles(cycles);
+            let (flat, origins) = self.flatten_with_origins()?;
+            return flat.simulate_numeric(cycles, &origins, "en");
         }
+        self.simulate_numeric(cycles, &Default::default(), "en")
+    }
+
+    pub fn simulate_numeric(
+        &self,
+        cycles: &[CycleInput],
+        origins: &crate::modules::ElaborationOrigins,
+        locale: &str,
+    ) -> Result<Vec<CycleSample>, String> {
+        if !self.nodes.iter().any(|node| node.kind == Kind::Register) {
+            return Err("Cycle simulation requires a register".into());
+        }
+        let observed = self.observe_cycles(cycles)?;
+        let unknown = self.first_unknown_registers(&observed, origins);
+        if !unknown.is_empty() {
+            return Err(describe_unknown(&unknown, locale, "Rust"));
+        }
+        self.numeric_samples(cycles, observed)
+    }
+
+    /// Sample the elaborated document after each row settles, retaining X bits.
+    pub fn observe_cycles(&self, cycles: &[CycleInput]) -> Result<Vec<SignalSample>, String> {
         let plan = EvaluationPlan::new(self)?;
         if cycles.len().saturating_mul(self.nodes.len()) > 524_288 {
             return Err("Trace exceeds 524288 node samples; use fewer cycles".into());
@@ -335,18 +525,15 @@ impl Document {
             return Err("Supply 1–256 cycles".into());
         }
         let regs = plan.registers();
-        if regs.is_empty() {
-            return Err("Cycle simulation requires a register".into());
-        }
         if !cycles[0].reset && self.requires_first_shared_reset() {
             return Err("Cycle 1 must assert the shared reset".into());
         }
-        let mut registers = regs.iter().map(|reg| (reg.node.id.clone(), 0)).collect();
-        let mut levels = vec![false; regs.len()];
+        let mut registers = initial_registers(&regs);
+        let mut levels = vec![[LogicValue::X; 3]; regs.len()];
         let mut samples = Vec::with_capacity(cycles.len());
         for (index, cycle) in cycles.iter().enumerate() {
             let inputs = self.parse_signals(&cycle.inputs, Kind::Input)?;
-            let initial = plan.values(&inputs, &registers)?;
+            let initial = plan.observe(&inputs, &registers)?;
             let with_cycle = |error| format!("Cycle {}: {error}", index + 1);
             let before = plan
                 .settle_registers(
@@ -359,14 +546,15 @@ impl Document {
                 )
                 .map_err(with_cycle)?;
             for reg in regs.iter().filter(|reg| reg.clock.is_none()) {
-                *registers.get_mut(&reg.node.id).expect("register state") = reg
-                    .forced_value(self, &before)
-                    .map_err(with_cycle)?
-                    .unwrap_or_else(|| reg.capture(&plan, &before, cycle.reset));
+                let controls = reg.controls(self, &before);
+                let next = reg
+                    .capture(self, &before, controls, cycle.reset)
+                    .map_err(with_cycle)?;
+                *registers.get_mut(&reg.node.id).expect("register state") = next;
             }
-            let after = plan.values(&inputs, &registers)?;
-            let after = plan
-                .settle_registers(
+            let after = plan.observe(&inputs, &registers)?;
+            samples.push(
+                plan.settle_registers(
                     &regs,
                     &mut levels,
                     &mut registers,
@@ -374,21 +562,93 @@ impl Document {
                     after,
                     cycle.reset,
                 )
-                .map_err(with_cycle)?;
-            samples.push(CycleSample {
-                reset: cycle.reset,
-                outputs: self.sample_outputs(&after),
-                values: after,
-                registers: self
-                    .nodes
-                    .iter()
-                    .filter(|node| node.kind == Kind::Register)
-                    .map(|node| (node.name.clone(), node.decimal(registers[&node.id])))
-                    .collect(),
-            });
+                .map_err(with_cycle)?,
+            );
         }
         Ok(samples)
     }
+
+    pub fn numeric_samples(
+        &self,
+        cycles: &[CycleInput],
+        observed: Vec<SignalSample>,
+    ) -> Result<Vec<CycleSample>, String> {
+        cycles
+            .iter()
+            .zip(observed)
+            .enumerate()
+            .map(|(index, (cycle, values))| {
+                let values = known_values(values)
+                    .map_err(|error| format!("Cycle {}: {error}", index + 1))?;
+                Ok(CycleSample {
+                    reset: cycle.reset,
+                    outputs: self.sample_outputs(&values),
+                    registers: self
+                        .nodes
+                        .iter()
+                        .filter(|node| node.kind == Kind::Register)
+                        .map(|node| (node.name.clone(), node.decimal(values[&node.id])))
+                        .collect(),
+                    values,
+                })
+            })
+            .collect()
+    }
+
+    pub fn first_unknown_registers(
+        &self,
+        samples: &[SignalSample],
+        origins: &crate::modules::ElaborationOrigins,
+    ) -> BTreeMap<String, usize> {
+        self.nodes
+            .iter()
+            .filter(|node| node.kind == Kind::Register)
+            .filter_map(|node| {
+                let cycle = samples
+                    .iter()
+                    .position(|sample| sample[&node.id].unknown != 0)?
+                    + 1;
+                let path = origins.nodes.get(&node.id).map_or_else(
+                    || node.name.clone(),
+                    |(path, _)| {
+                        format!(
+                            "{}/{}",
+                            origins.instances[path].display_path, origins.node_names[&node.id]
+                        )
+                    },
+                );
+                Some((path, cycle))
+            })
+            .collect()
+    }
+}
+
+fn initial_registers(regs: &[Register<'_>]) -> SignalSample {
+    regs.iter()
+        .map(|reg| {
+            (
+                reg.node.id.clone(),
+                LogicValue {
+                    bits: 0,
+                    unknown: mask(reg.node.width),
+                },
+            )
+        })
+        .collect()
+}
+
+pub fn describe_unknown(registers: &BTreeMap<String, usize>, locale: &str, engine: &str) -> String {
+    let heading = match locale {
+        "ja" => "レジスタ出力にXが残っています（最初のサイクル）",
+        "zh" | "zh-CN" => "寄存器输出含 X（首次出现的周期）",
+        _ => "Register outputs contain X (first cycle)",
+    };
+    let entries = registers
+        .iter()
+        .map(|(path, cycle)| format!("{path} [#{cycle}]"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{engine} · {heading} · {entries}")
 }
 
 #[cfg(test)]

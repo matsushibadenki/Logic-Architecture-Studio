@@ -147,14 +147,19 @@ impl Session {
                     if args["expected_version"].as_u64() != Some(workspace.testbench.version) {
                         return Err("Stimulus table changed; reload before running".into());
                     }
-                    let (cycles, samples, report) = workspace.testbench.run(&document)?;
+                    let (cycles, samples, report) = workspace.testbench.run_elaborated(
+                        &document,
+                        &origins,
+                        &workspace.locale,
+                    )?;
                     checks = Some(report);
                     testbench_version = Some(workspace.testbench.version);
                     (cycles, samples)
                 } else if method == "simulation.cycles" {
                     let cycles: Vec<CycleInput> = serde_json::from_value(args["cycles"].clone())
                         .map_err(|e| e.to_string())?;
-                    let samples = document.simulate_cycles(&cycles)?;
+                    let samples =
+                        document.simulate_numeric(&cycles, &origins, &workspace.locale)?;
                     (cycles, samples)
                 } else {
                     let cycle = CycleInput {
@@ -364,7 +369,9 @@ impl Trace {
                 continue;
             }
             let node = self.document.node(id)?;
-            let bits = *now.get(id).ok_or("Missing signal sample")?;
+            let bits = *now
+                .get(id)
+                .ok_or_else(|| format!("{} contains X before the shared edge", node.name))?;
             let prior = previous.as_ref().and_then(|v| v.get(id)).copied();
             let format = |v| {
                 if radix == 16 {
@@ -402,8 +409,9 @@ impl Trace {
                     let selector = edges
                         .iter()
                         .find(|edge| edge.port == "sel")
+                        .filter(|edge| now.contains_key(&edge.from))
                         .map(|edge| self.document.edge_value(edge, &now))
-                        .ok_or("Missing MUX selector sample")?;
+                        .ok_or("MUX selector sample is unavailable or contains X")?;
                     mux_choice = Some((selector, design_core::mux_data_port(selector)));
                 }
                 for edge in edges {

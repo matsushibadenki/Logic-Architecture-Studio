@@ -146,7 +146,7 @@ Workspace・Undo/Redo・候補回路は共有スナップショットで保持�
 
 刺激表を保存し直すと、以前の表から得た値が回路図から消えます。古い結果は参照用に残り、「再実行」でサイクル選択・原因追跡・VCD出力が再び使えます。
 
-RustのVCDは全ノードのサンプル値を出力します。現在は符号付き／符号なしの2値で、1サンプル=仮の1 nsです。範囲外入力と幅違い接続を拒否し、演算結果の指定幅での折り返しをインスペクターに明示します。X/Zやタイミング解析には未対応です。[仕様と検証記録](docs/RTL-VERIFICATION.md#sample-cursor-and-vcd)。
+RustのVCDは全ノードのサンプル値を出力します。現在は符号付き／符号なしの2値で、1サンプル=仮の1 nsです。範囲外入力と幅違い接続を拒否し、演算結果の指定幅での折り返しをインスペクターに明示します。Xを含む実行は診断を表示します。Zとタイミング解析は今後の課題です。[仕様と検証記録](docs/RTL-VERIFICATION.md#sample-cursor-and-vcd)。
 
 ## 定数・スライス・連結
 
@@ -174,7 +174,7 @@ RustのVCDは全ノードのサンプル値を出力します。現在は符号�
 
 負の10進数は入力・定数・期待値・CSVで使えます。8bit符号付きなら−128〜127、符号なしなら0〜255で、範囲外は拒否します。`0x` は符号型に関係なくビット列を指定するため、8bit符号付きの `0xFF` と `-1` は同値です。演算は指定幅でラップし、表・波形・キャンバスのDECは符号型を反映、HEXとVCDはビット列を保持します。生成Verilogは入出力・wire・regに `signed` を付けます。
 
-[符号付き加算回路](examples/signed-add.json)と[負数・オーバーフローの刺激表](examples/signed-stimuli.csv)を同梱しています。X/Z、非同期リセット、任意のHDL取り込みは未対応です。
+[符号付き加算回路](examples/signed-add.json)と[負数・オーバーフローの刺激表](examples/signed-stimuli.csv)を同梱しています。Zと任意のHDL取り込みは今後の課題です。
 
 **English:** Set Signal type in the inspector to propagate signedness across the connected data path atomically. MUX selectors stay unsigned; extension inputs stop propagation. Connections require exact width and signedness. Decimal values must fit the type; `0x` specifies raw bits. Signed decimal inputs/constants/expectations, CSV, simulation, waveform/canvas values and Verilog declarations are supported without losing 64-bit precision.
 
@@ -192,15 +192,15 @@ RustのVCDは全ノードのサンプル値を出力します。現在は符号�
 
 「結果 → 信号評価 → 入力表」のシミュレーターから **Rust / Icarus Verilog / Verilator** を選び、保存後に実行します。負の10進入力・期待値、レジスタ、共通クロックの同期リセットに対応しています。全ノードの実測値をRustと比較し、出力の期待値チェックは別に表示します。不一致の行をクリックすると該当サイクルを表示します。表・波形・キャンバスには選択したシミュレーターの実測値を反映します。
 
-外部実行後のVCD出力は、そのシミュレーターが生成したファイルを保存します。入力・リセットは10 ns間隔、共通クロックの立ち上がりは+5 ns、値の比較は+6 nsです。VCDには比較点以外のクロック・リセット・信号変化も含まれます。これはRTLのイベントシミュレーションで、物理的な遅延解析ではありません。初回の比較までに、各レジスタを非同期端子またはクロック立ち上がり時の同期リセットで初期化してください。比較点でX/Zが出た実行は拒否します。
+外部実行後のVCD出力は、そのシミュレーターが生成したファイルを保存します。入力・リセットは10 ns間隔、共通クロックの立ち上がりは+5 ns、値の比較は+6 nsです。VCDには比較点以外のクロック・リセット・信号変化も含まれます。これはRTLのイベントシミュレーションで、物理的な遅延解析ではありません。初回の比較までに、各レジスタを非同期端子またはクロック立ち上がり時の同期リセットで初期化してください。RustはレジスタをXから開始します。サイクルの確定時にXが残ったレジスタは、インスタンスの階層パスと最初のサイクルを表示します。IcarusではXのビットもRustと比較します。Xが残る実行は波形やVCDの選択対象にはなりません。
 
 Icarus（iverilog/vvp）またはVerilatorをインストールしてください。VerilatorにはC++ビルド環境も必要です。コンパイルと実行の合計上限はIcarusが30秒、Verilatorが240秒です。ログ4 MiB、VCD12 MiB、最大131,072ノードサンプルに制限し、生成RTLだけを実行します。実行中に回路・刺激表・共有シミュレーションが変わると結果を採用しません。ログ・生成コード・VCD・比較結果は `.logic/runs/stimuli-*` に保存されます。
 
 [符号付きパイプライン](examples/signed-pipeline.json)と[リセット再投入を含む刺激表](examples/signed-pipeline-stimuli.csv)で確認できます。
 
-**English:** Select Rust, Icarus Verilog or Verilator in the saved stimulus table. Signed inputs/expectations, registers and synchronous reset are supported. Actual RTL samples are compared against every Rust node and the specified output expectations. Tables, waveforms and canvas use RTL observations; VCD export preserves the simulator’s event trace. Inputs repeat every 10 ns, the shared clock rises at +5 ns, comparison occurs at +6 ns. This is not physical timing analysis. X/Z at comparison points and stale runs are rejected.
+**English:** Select Rust, Icarus Verilog or Verilator in the saved stimulus table. Signed inputs/expectations, registers and synchronous reset are supported. Actual RTL samples are compared against every Rust node and the specified output expectations. Tables, waveforms and canvas use RTL observations; VCD export preserves the simulator’s event trace. Inputs repeat every 10 ns, the shared clock rises at +5 ns, comparison occurs at +6 ns. This is not physical timing analysis. Rust and Icarus report register instance paths and the first sample containing X. A run with X at a comparison point displays diagnostics and keeps the previous numeric trace.
 
-**简体中文：** 在已保存的激励表中选择Rust、Icarus Verilog或Verilator。支持负十进制输入/期望值、寄存器和同步复位。RTL实测值与所有Rust节点和输出期望值分别比较，表格、波形和画布使用RTL实测值。VCD保留仿真器的事件轨迹。输入间隔10 ns，共用时钟上升沿+5 ns，比较点+6 ns。这不是物理时序分析；拒绝比较点的X/Z以及运行期间已过时的结果。
+**简体中文：** 在已保存的激励表中选择Rust、Icarus Verilog或Verilator。支持负十进制输入/期望值、寄存器和同步复位。RTL实测值与所有Rust节点和输出期望值分别比较，表格、波形和画布使用RTL实测值。VCD保留仿真器的事件轨迹。输入间隔10 ns，共用时钟上升沿+5 ns，比较点+6 ns。这不是物理时序分析；Rust 与 Icarus 会列出寄存器的实例路径及首次采样到 X 的周期。采样中含 X 时显示诊断并保留上一份数值轨迹。
 
 ## 2ビットのリップルカウンタ
 

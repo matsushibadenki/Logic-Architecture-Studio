@@ -148,34 +148,46 @@ impl Testbench {
         }
         Ok(())
     }
+    pub fn cycles(&self, doc: &Document) -> Result<Vec<CycleInput>, String> {
+        Self::validate_rows(doc, &self.rows)?;
+        Ok(self
+            .rows
+            .iter()
+            .map(|row| CycleInput {
+                reset: row.reset,
+                inputs: row.inputs.clone(),
+            })
+            .collect())
+    }
+
     pub fn run(
         &self,
         doc: &Document,
     ) -> Result<(Vec<CycleInput>, Vec<CycleSample>, CheckReport), String> {
-        if doc.has_modules() {
-            return self.run(&doc.flatten()?);
-        }
-        Self::validate_rows(doc, &self.rows)?;
-        if self.rows.len().saturating_mul(doc.nodes.len()) > 524_288 {
-            return Err("Trace exceeds 524288 node samples; use fewer cycles".into());
-        }
-        let cycles: Vec<_> = self
-            .rows
-            .iter()
-            .map(|r| CycleInput {
-                reset: r.reset,
-                inputs: r.inputs.clone(),
-            })
-            .collect();
-        let samples = if doc.nodes.iter().any(|n| n.kind == Kind::Register) {
-            doc.simulate_cycles(&cycles)?
+        let (flat, origins);
+        let doc = if doc.has_modules() {
+            (flat, origins) = doc.flatten_with_origins()?;
+            &flat
         } else {
-            let plan = crate::evaluation::EvaluationPlan::combinational(doc)?;
-            cycles
-                .iter()
-                .map(|cycle| plan.sample(cycle))
-                .collect::<Result<Vec<_>, _>>()?
+            origins = Default::default();
+            doc
         };
+        self.run_elaborated(doc, &origins, "en")
+    }
+
+    pub fn run_elaborated(
+        &self,
+        doc: &Document,
+        origins: &crate::modules::ElaborationOrigins,
+        locale: &str,
+    ) -> Result<(Vec<CycleInput>, Vec<CycleSample>, CheckReport), String> {
+        let cycles = self.cycles(doc)?;
+        let observed = doc.observe_cycles(&cycles)?;
+        let unknown = doc.first_unknown_registers(&observed, origins);
+        if !unknown.is_empty() {
+            return Err(crate::describe_unknown(&unknown, locale, "Rust"));
+        }
+        let samples = doc.numeric_samples(&cycles, observed)?;
         let report = self.check_samples(doc, &samples)?;
         Ok((cycles, samples, report))
     }

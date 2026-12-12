@@ -1,6 +1,9 @@
 //! Run saved, validated stimulus rows against generated RTL only.
 use crate::rtl_verification::{execute, log, RTL_INPUT_FILE, RTL_TESTBENCH_BYTES};
-use design_core::{testbench::CheckReport, CycleInput, CycleSample, Document, Kind, Workspace};
+use design_core::{
+    describe_unknown, mask, modules::ElaborationOrigins, testbench::CheckReport, CycleInput,
+    CycleSample, Document, Kind, LogicValue, SignalSample, Workspace,
+};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -18,7 +21,11 @@ pub(crate) struct Run {
     pub comparison: Value,
     pub vcd: String,
 }
-fn bench(doc: &Document, reference: &[CycleSample]) -> Result<(String, String), String> {
+fn bench(
+    doc: &Document,
+    cycles: &[CycleInput],
+    observe_x: bool,
+) -> Result<(String, String), String> {
     let sequential = doc.nodes.iter().any(|n| n.kind == Kind::Register);
     let ports: Vec<_> = doc
         .nodes
@@ -49,19 +56,18 @@ fn bench(doc: &Document, reference: &[CycleSample]) -> Result<(String, String), 
         doc.name,
         connections.join(",")
     );
-    let signals = doc
+    let signals: Vec<_> = doc
         .nodes
         .iter()
         .map(|n| format!("dut.n_{}", n.name))
-        .collect::<Vec<_>>()
-        .join(",");
+        .collect();
     writeln!(text, "stimulus_file = $fopen(\"{RTL_INPUT_FILE}\", \"r\");")
         .expect("write to String");
     text += "if (stimulus_file == 0) $fatal(1, \"Could not open RTL inputs\");\n";
     writeln!(
         text,
         "for (cycle_index = 0; cycle_index < {}; cycle_index = cycle_index + 1) begin",
-        reference.len()
+        cycles.len()
     )
     .expect("write to String");
     let input_ports: Vec<_> = ports
@@ -85,21 +91,35 @@ fn bench(doc: &Document, reference: &[CycleSample]) -> Result<(String, String), 
     } else {
         "#6;\n"
     };
-    writeln!(
-        text,
-        "$display(\"LAS_SAMPLE %0d {}\",cycle_index,{signals});\n#4; tb_clk=0;\nend",
-        vec!["%h"; doc.nodes.len()].join(" ")
-    )
-    .expect("write to String");
+    if observe_x {
+        text += "$write(\"LAS_SAMPLE %0d\",cycle_index);\n";
+        for net in &signals {
+            writeln!(
+                text,
+                r#"if (^{net} === 1'bx) $write(" x:%b",{net}); else $write(" %0h",{net});"#
+            )
+            .expect("write to String");
+        }
+        text += "$display(\"\");\n";
+    } else {
+        writeln!(
+            text,
+            "$display(\"LAS_SAMPLE %0d {}\",cycle_index,{});",
+            vec!["%h"; signals.len()].join(" "),
+            signals.join(","),
+        )
+        .expect("write to String");
+    }
+    text += "#4; tb_clk=0;\nend\n";
     text += "$fclose(stimulus_file);\n$display(\"LAS_DONE\"); $finish;\nend\nendmodule\n";
 
-    // Input node samples retain the validated bit patterns used by Rust.
     // The file stores reset first, then the data inputs in declaration order.
     let mut stimulus = String::new();
-    for sample in reference {
-        writeln!(stimulus, "{}", u8::from(sample.reset)).expect("write to String");
+    for cycle in cycles {
+        writeln!(stimulus, "{}", u8::from(cycle.reset)).expect("write to String");
         for &(_, node) in &input_ports {
-            writeln!(stimulus, "{:x}", sample.values[&node.id]).expect("write to String");
+            let bits = node.parse_value(&cycle.inputs[&node.name])?;
+            writeln!(stimulus, "{bits:x}").expect("write to String");
         }
     }
     if text.len() + stimulus.len() > RTL_TESTBENCH_BYTES {
@@ -107,7 +127,32 @@ fn bench(doc: &Document, reference: &[CycleSample]) -> Result<(String, String), 
     }
     Ok((text, stimulus))
 }
-fn samples(doc: &Document, cycles: &[CycleInput], text: &str) -> Result<Vec<CycleSample>, String> {
+fn parse_value(field: &str, width: u8) -> Result<LogicValue, &'static str> {
+    if let Some(binary) = field.strip_prefix("x:") {
+        if binary.len() != usize::from(width) {
+            return Err("RTL bit pattern has an invalid width");
+        }
+        let mut value = LogicValue::known(0);
+        for bit in binary.bytes() {
+            value.bits <<= 1;
+            value.unknown <<= 1;
+            match bit {
+                b'0' => {}
+                b'1' => value.bits |= 1,
+                b'x' | b'X' => value.unknown |= 1,
+                _ => return Err("X/Z or an invalid RTL value"),
+            }
+        }
+        return Ok(value);
+    }
+    let bits = u64::from_str_radix(field, 16).map_err(|_| "X/Z or an invalid RTL value")?;
+    if bits > mask(width) {
+        return Err("RTL value exceeds declared width");
+    }
+    Ok(LogicValue::known(bits))
+}
+
+fn samples(doc: &Document, cycles: &[CycleInput], text: &str) -> Result<Vec<SignalSample>, String> {
     let mut samples = vec![];
     let mut done = false;
     for line in text.lines() {
@@ -126,34 +171,17 @@ fn samples(doc: &Document, cycles: &[CycleInput], text: &str) -> Result<Vec<Cycl
             {
                 return Err("Malformed RTL sample stream".into());
             }
-            let mut values = BTreeMap::new();
-            let mut outputs = BTreeMap::new();
-            let mut registers = BTreeMap::new();
-            for (node, field) in doc.nodes.iter().zip(&fields[2..]) {
-                let bits = u64::from_str_radix(field, 16).map_err(|_| {
-                    format!(
-                        "Cycle {}: {} contains X/Z or an invalid RTL value",
-                        i + 1,
-                        node.name
-                    )
-                })?;
-                if bits > design_core::mask(node.width) {
-                    return Err("RTL value exceeds declared width".into());
-                }
-                values.insert(node.id.clone(), bits);
-                if node.kind == Kind::Output {
-                    outputs.insert(node.name.clone(), node.decimal(bits));
-                }
-                if node.kind == Kind::Register {
-                    registers.insert(node.name.clone(), node.decimal(bits));
-                }
-            }
-            samples.push(CycleSample {
-                reset: cycles[i].reset,
-                values,
-                outputs,
-                registers,
-            });
+            let values = doc
+                .nodes
+                .iter()
+                .zip(&fields[2..])
+                .map(|(node, field)| {
+                    let value = parse_value(field, node.width)
+                        .map_err(|error| format!("Cycle {}: {}: {error}", i + 1, node.name))?;
+                    Ok((node.id.clone(), value))
+                })
+                .collect::<Result<SignalSample, String>>()?;
+            samples.push(values);
         }
     }
     if !done {
@@ -161,6 +189,56 @@ fn samples(doc: &Document, cycles: &[CycleInput], text: &str) -> Result<Vec<Cycl
     }
     Ok(samples)
 }
+
+fn compare_unknown(
+    doc: &Document,
+    rust: &[SignalSample],
+    actual: &[SignalSample],
+    origins: &ElaborationOrigins,
+    locale: &str,
+) -> Result<(), String> {
+    let rust_registers = doc.first_unknown_registers(rust, origins);
+    let rtl_registers = doc.first_unknown_registers(actual, origins);
+    if rust_registers.is_empty() && rtl_registers.is_empty() {
+        return Ok(());
+    }
+    let (matched, total) = rust
+        .iter()
+        .zip(actual)
+        .fold((0, 0), |(matched, total), (rust, rtl)| {
+            (
+                matched
+                    + rust
+                        .iter()
+                        .filter(|(id, value)| rtl.get(*id) == Some(*value))
+                        .count(),
+                total + rust.len(),
+            )
+        });
+    let no_x = match locale {
+        "ja" => "レジスタ出力にXなし",
+        "zh" => "寄存器输出无 X",
+        _ => "No X in register outputs",
+    };
+    let comparison = match locale {
+        "ja" => "一致した信号サンプル",
+        "zh" => "匹配的信号采样",
+        _ => "Matching signal samples",
+    };
+    let describe = |registers: &BTreeMap<String, usize>, engine| {
+        if registers.is_empty() {
+            format!("{engine} · {no_x}")
+        } else {
+            describe_unknown(registers, locale, engine)
+        }
+    };
+    Err(format!(
+        "{} / {} / {comparison} {matched}/{total}",
+        describe(&rust_registers, "Rust"),
+        describe(&rtl_registers, "Icarus")
+    ))
+}
+
 fn compare(
     workspace: &Workspace,
     actual: &[CycleSample],
@@ -185,19 +263,25 @@ fn compare(
     ))
 }
 pub(crate) fn run(root: &Path, workspace: &Workspace, engine: &str) -> Result<Run, String> {
-    if workspace.document.has_modules() {
-        let mut flat = workspace.clone();
-        flat.document = std::sync::Arc::new(workspace.document.flatten()?);
-        return run(root, &flat, engine);
-    }
+    let mut flat;
+    let (workspace, origins) = if workspace.document.has_modules() {
+        let (doc, origins) = workspace.document.flatten_with_origins()?;
+        flat = workspace.clone();
+        flat.document = std::sync::Arc::new(doc);
+        (&flat, origins)
+    } else {
+        (workspace, ElaborationOrigins::default())
+    };
     let source = workspace.document.rtl()?;
-    run_source(root, workspace, engine, &source)
+    run_source(root, workspace, engine, &source, &origins)
 }
+
 fn run_source(
     root: &Path,
     workspace: &Workspace,
     engine: &str,
     source: &str,
+    origins: &ElaborationOrigins,
 ) -> Result<Run, String> {
     crate::jobs::checkpoint()?;
     if workspace
@@ -220,8 +304,16 @@ fn run_source(
     } else {
         None
     };
-    let (cycles, reference, _) = workspace.testbench.run(&workspace.document)?;
-    let (bench, stimulus) = bench(&workspace.document, &reference)?;
+    let doc = &workspace.document;
+    let cycles = workspace.testbench.cycles(doc)?;
+    let observed = doc.observe_cycles(&cycles)?;
+    if engine != "icarus" {
+        let unknown = doc.first_unknown_registers(&observed, origins);
+        if !unknown.is_empty() {
+            return Err(describe_unknown(&unknown, &workspace.locale, "Rust"));
+        }
+    }
+    let (bench, stimulus) = bench(doc, &cycles, engine == "icarus")?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -239,11 +331,6 @@ fn run_source(
         fs::write(
             dir.join("stimuli.json"),
             serde_json::to_vec_pretty(&workspace.testbench).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            dir.join("reference.json"),
-            serde_json::to_vec(&reference).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         let deadline = Instant::now()
@@ -280,7 +367,25 @@ fn run_source(
         if !execute(&binary, args, &dir, "simulation.log", deadline)? {
             return Err("RTL simulation failed".into());
         }
-        let actual = samples(&workspace.document, &cycles, &log(&dir, "simulation.log"))?;
+        let actual = samples(doc, &cycles, &log(&dir, "simulation.log"))?;
+        if engine == "icarus" {
+            if let Err(error) = compare_unknown(doc, &observed, &actual, origins, &workspace.locale)
+            {
+                fs::write(
+                    dir.join("reference-signal-samples.json"),
+                    serde_json::to_vec(&observed).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+                return Err(error);
+            }
+        }
+        let reference = doc.numeric_samples(&cycles, observed)?;
+        fs::write(
+            dir.join("reference.json"),
+            serde_json::to_vec(&reference).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let actual = doc.numeric_samples(&cycles, actual)?;
         if serde_json::to_vec(&(&cycles, &actual))
             .map_err(|e| e.to_string())?
             .len()
@@ -490,6 +595,113 @@ mod tests {
         w
     }
 
+    fn nested_ripple_with_delayed_clear() -> Workspace {
+        let mut w = ripple_counter_workspace();
+        let (doc, inner) = w
+            .document
+            .group_module(&["ff_lsb".into(), "ff_msb".into()], "Stages")
+            .unwrap();
+        let (mut doc, outer) = doc
+            .group_module(&[inner.clone(), "pack".into()], "Counter")
+            .unwrap();
+        doc.nodes
+            .update(&outer, |node| node.name = "u_counter".into())
+            .unwrap();
+        let definition = doc.modules.get_mut("Counter").unwrap();
+        Arc::make_mut(definition)
+            .nodes
+            .update(&inner, |node| node.name = "u_stages".into())
+            .unwrap();
+        let rows = design_core::testbench::Testbench::import_csv(
+            &doc,
+            "cycle,reset,in.clk_in,in.preset_n,in.clear_n,expect.count\n1,0,0,1,1,\n2,0,0,1,0,0\n3,0,0,1,1,0\n4,0,1,1,1,1\n5,0,0,1,1,1\n6,0,1,1,1,2\n",
+        )
+        .unwrap();
+        w.document = Arc::new(doc);
+        Arc::make_mut(&mut w.testbench).rows = rows;
+        w
+    }
+
+    #[test]
+    fn nested_ripple_reports_the_instance_paths_and_first_x_in_rust() {
+        let w = nested_ripple_with_delayed_clear();
+        let mut session = crate::simulation::Session::default();
+        let error = session
+            .execute(
+                &w,
+                "simulation.testbench",
+                &json!({"expected_revision":0,"expected_version":0}),
+            )
+            .unwrap_err();
+        assert!(error.contains("Rust · レジスタ出力にX"), "{error}");
+        assert!(error.contains("/u_counter/u_stages/ff_lsb [#1]"), "{error}");
+        assert!(error.contains("/u_counter/u_stages/ff_msb [#1]"), "{error}");
+        let (doc, origins) = w.document.flatten_with_origins().unwrap();
+        let cycles = w.testbench.cycles(&doc).unwrap();
+        let mut observed = doc.observe_cycles(&cycles).unwrap();
+        assert_eq!(doc.first_unknown_registers(&observed, &origins).len(), 2);
+        observed.remove(0);
+        let initialized = doc.numeric_samples(&cycles[1..], observed).unwrap();
+        assert_eq!(
+            initialized
+                .iter()
+                .map(|sample| sample.outputs["count"].as_str())
+                .collect::<Vec<_>>(),
+            ["0", "0", "1", "1", "2"]
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires installed Icarus"]
+    fn nested_ripple_compares_x_and_known_samples_with_icarus() {
+        let root = Root::new("nested-ripple-x");
+        let mut w = nested_ripple_with_delayed_clear();
+        w.locale = "en".into();
+        let error = run(&root.0, &w, "icarus").err().unwrap();
+        assert!(
+            error.matches("/u_counter/u_stages/ff_lsb [#1]").count() == 2,
+            "{error}"
+        );
+        assert!(
+            error.matches("/u_counter/u_stages/ff_msb [#1]").count() == 2,
+            "{error}"
+        );
+        let total = w.document.flatten().unwrap().nodes.len() * w.testbench.rows.len();
+        assert!(
+            error.contains(&format!("Matching signal samples {total}/{total}")),
+            "{error}"
+        );
+        Arc::make_mut(&mut w.testbench).rows.remove(0);
+        let result = run(&root.0, &w, "icarus").unwrap();
+        assert_eq!(result.comparison["success"], true);
+        assert_eq!(result.checks.passed, 5);
+        assert_eq!(result.samples[4].outputs["count"], "2");
+    }
+
+    #[test]
+    #[ignore = "Requires installed Icarus"]
+    fn captures_from_uninitialized_registers_report_the_first_affected_cycle() {
+        let root = Root::new("captured-x");
+        let mut w = ripple_counter_workspace();
+        w.locale = "en".into();
+        let doc = Arc::make_mut(&mut w.document);
+        doc.edges.retain(|edge| edge.id != "clear_lsb");
+        doc.edges
+            .update("ripple_clock", |edge| {
+                edge.from = "clock".into();
+                edge.source_port = "y".into();
+            })
+            .unwrap();
+        doc.edges
+            .update("toggle_msb", |edge| edge.from = "ff_lsb".into())
+            .unwrap();
+        Arc::make_mut(&mut w.testbench).rows.truncate(3);
+        let error = run(&root.0, &w, "icarus").err().unwrap();
+        assert_eq!(error.matches("ff_lsb [#1]").count(), 2, "{error}");
+        assert_eq!(error.matches("ff_msb [#3]").count(), 2, "{error}");
+        assert!(error.contains("Matching signal samples 21/21"), "{error}");
+    }
+
     #[test]
     fn ripple_counter_counts_wraps_and_honors_async_controls() {
         let w = ripple_counter_workspace();
@@ -559,7 +771,7 @@ mod tests {
     fn bench_and_parser_enforce_edges_limits_and_complete_known_values() {
         let w = workspace(true);
         let (cycles, reference, _) = w.testbench.run(&w.document).unwrap();
-        let (text, stimulus) = bench(&w.document, &reference).unwrap();
+        let (text, stimulus) = bench(&w.document, &cycles, true).unwrap();
         assert!(text.contains("#5; tb_clk=1; #1;"));
         assert_eq!(text.matches("LAS_SAMPLE").count(), 1);
         assert_eq!(stimulus, "1\n80\n0\n80\n0\nff\n0\n1\n1\nfd\n0\nfd\n0\nfd\n");
@@ -578,7 +790,10 @@ mod tests {
         }
         text += "LAS_DONE\n";
         assert_eq!(
-            samples(&w.document, &cycles, &text).unwrap()[1].outputs["current"],
+            w.document
+                .numeric_samples(&cycles, samples(&w.document, &cycles, &text).unwrap())
+                .unwrap()[1]
+                .outputs["current"],
             "-128"
         );
         for bad in [
@@ -590,7 +805,10 @@ mod tests {
         ] {
             assert!(samples(&w.document, &cycles, &bad).is_err());
         }
-        let mut actual = samples(&w.document, &cycles, &text).unwrap();
+        let mut actual = w
+            .document
+            .numeric_samples(&cycles, samples(&w.document, &cycles, &text).unwrap())
+            .unwrap();
         actual[1].values.insert("sum".into(), 1);
         let (_, report) = compare(&w, &actual, &reference).unwrap();
         assert_eq!(report["passed"], report["total"].as_u64().unwrap() - 1);
@@ -699,20 +917,29 @@ mod tests {
         assert_eq!(r.checks.passed, 3);
         let w = workspace(false);
         let rtl = w.document.rtl().unwrap().replace("n_a + n_b", "n_a - n_b");
-        let r = run_source(&root.0, &w, "icarus", &rtl).unwrap();
+        let r = run_source(&root.0, &w, "icarus", &rtl, &Default::default()).unwrap();
         assert_eq!(r.samples[2].outputs["result"], "-9");
         assert_eq!(r.comparison["success"], false);
         assert!(!r.comparison["failures"].as_array().unwrap().is_empty());
-        assert!(run_source(&root.0, &w, "icarus", "invalid verilog").is_err());
+        assert!(run_source(
+            &root.0,
+            &w,
+            "icarus",
+            "invalid verilog",
+            &Default::default()
+        )
+        .is_err());
         let unknown = w
             .document
             .rtl()
             .unwrap()
             .replace("n_a + n_b", "8'bxxxxxxxx");
-        assert!(run_source(&root.0, &w, "icarus", &unknown)
-            .err()
-            .unwrap()
-            .contains("X/Z"));
+        assert!(
+            run_source(&root.0, &w, "icarus", &unknown, &Default::default())
+                .err()
+                .unwrap()
+                .contains("X/Z")
+        );
     }
     #[test]
     #[ignore = "Requires installed Verilator and C++ compiler"]

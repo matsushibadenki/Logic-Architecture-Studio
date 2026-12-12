@@ -1,7 +1,7 @@
 mod evaluation;
 mod hdl_names;
 mod rtl_import;
-pub use evaluation::mux_data_port;
+pub use evaluation::{describe_unknown, mux_data_port, LogicValue, SignalSample};
 mod preferences;
 pub mod testbench;
 mod topology;
