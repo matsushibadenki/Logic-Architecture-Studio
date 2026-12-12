@@ -70,10 +70,10 @@ export function caption(node: Node, locale: Locale) {
     mux: "sel → d0 / d1 / d2",
     register:
       locale === "ja"
-        ? "↑ clk0 · 同期RST→0"
+        ? "↑ CLK · 同期RST→0"
         : locale === "zh"
-          ? "↑ clk0 · 同步RST→0"
-          : "↑ clk0 · sync RST→0",
+          ? "↑ CLK · 同步RST→0"
+          : "↑ CLK · sync RST→0",
   };
   return expressions[node.kind];
 }

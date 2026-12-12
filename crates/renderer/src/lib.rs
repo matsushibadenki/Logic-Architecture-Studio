@@ -93,9 +93,9 @@ fn labels(kind: &Kind) -> (NodeTone, &'static str, LabelText) {
             NodeTone::Amber,
             "D/Q",
             text(
-                "↑ clk0 · sync RST→0",
-                "↑ clk0 · 同期RST→0",
-                "↑ clk0 · 同步RST→0",
+                "↑ CLK · sync RST→0",
+                "↑ CLK · 同期RST→0",
+                "↑ CLK · 同步RST→0",
             ),
         ),
         Kind::Mux => (
@@ -134,7 +134,7 @@ fn render_node(n: &design_core::Node) -> unge_core::Node {
         inputs: n
             .inputs()
             .into_iter()
-            .map(|(p, w)| port(p, w, n.input_signed(p), true))
+            .map(|(p, w)| port(p, w, n.input_signed(p), n.input_required(p)))
             .collect(),
         outputs: n
             .outputs()
@@ -207,10 +207,20 @@ fn node_labels(n: &design_core::Node) -> NodeLabels {
             .inputs()
             .into_iter()
             .map(|(p, w)| {
-                let label = if w == 1 {
-                    p.into()
+                let display = if n.kind == Kind::Register {
+                    match p {
+                        "d" => "D",
+                        "clk" => "CLK",
+                        "rst" => "RST",
+                        _ => p,
+                    }
                 } else {
-                    format!("{p}[{}:0]", w - 1)
+                    p
+                };
+                let label = if w == 1 {
+                    display.into()
+                } else {
+                    format!("{display}[{}:0]", w - 1)
                 };
                 let label = if n.input_signed(p) == Some(true) {
                     format!("{label} s")
@@ -224,7 +234,15 @@ fn node_labels(n: &design_core::Node) -> NodeLabels {
             .outputs()
             .into_iter()
             .map(|(port, width, signed)| {
-                let display_port = if n.kind == Kind::Register { "q" } else { port };
+                let display_port = if n.kind == Kind::Register {
+                    if port == "qn" {
+                        "Q̅"
+                    } else {
+                        "Q"
+                    }
+                } else {
+                    port
+                };
                 let title = if width == 1 {
                     display_port.to_string()
                 } else {

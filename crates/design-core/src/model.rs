@@ -214,7 +214,7 @@ impl Kind {
             Self::Input | Self::Constant | Self::Module => &[],
             Self::Slice | Self::ZeroExtend | Self::SignExtend => &["a"],
             Self::Concat => &["hi", "lo"],
-            Self::Register => &["d"],
+            Self::Register => &["d", "clk", "rst"],
             Self::Output | Self::Not => &["a"],
             Self::Mux => &["d0", "d1", "d2", "sel"],
             _ => &["a", "b"],
@@ -252,6 +252,10 @@ impl Node {
                 .map(|p| (p.name.as_str(), p.width, p.signed))
                 .collect(),
             _ if self.kind == Kind::Output => vec![],
+            _ if self.kind == Kind::Register => vec![
+                ("y", self.width, self.signed),
+                ("qn", self.width, self.signed),
+            ],
             _ => vec![("y", self.width, self.signed)],
         }
     }
@@ -266,13 +270,16 @@ impl Node {
         if let NodeConfig::Module { inputs, .. } = &self.config {
             return inputs.iter().find(|p| p.name == port).map(|p| p.signed);
         }
-        if port == "sel" {
+        if port == "sel" || !self.input_required(port) {
             Some(false)
         } else if matches!(self.kind, Kind::ZeroExtend | Kind::SignExtend) {
             None
         } else {
             Some(self.signed)
         }
+    }
+    pub fn input_required(&self, port: &str) -> bool {
+        !(self.kind == Kind::Register && matches!(port, "clk" | "rst"))
     }
     pub fn parse_value(&self, text: &str) -> Result<u64, String> {
         parse_typed_value(text, self.width, self.signed)
@@ -305,6 +312,7 @@ impl Node {
                         (NodeConfig::Concat { high_width, .. }, "hi") => *high_width,
                         (NodeConfig::Concat { low_width, .. }, "lo") => *low_width,
                         (_, "sel") => 2,
+                        (_, "clk" | "rst") => 1,
                         _ => self.width,
                     },
                 )
@@ -319,6 +327,14 @@ pub(crate) fn module_output_signal(node: &Node, port: &str) -> String {
 
 pub(crate) fn named_module_output(name: &str, port: &str) -> String {
     format!("las_out_{}_{}_{}", name.len(), name, port)
+}
+
+pub(crate) fn shared_control(port: &str) -> Option<&'static str> {
+    match port {
+        "clk" => Some("las_clk"),
+        "rst" => Some("las_reset"),
+        _ => None,
+    }
 }
 
 pub(crate) fn parse_port_values(
@@ -370,7 +386,10 @@ impl Document {
         let mut neighbors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for e in &self.edges {
             let target = self.node(&e.to)?;
-            if e.port != "sel" && target.input_signed(&e.port).is_some() {
+            if e.port != "sel"
+                && target.input_required(&e.port)
+                && target.input_signed(&e.port).is_some()
+            {
                 neighbors.entry(&e.from).or_default().push(&e.to);
                 neighbors.entry(&e.to).or_default().push(&e.from);
             }
@@ -647,7 +666,7 @@ impl Document {
         if complete {
             for n in &self.nodes {
                 for (port, _) in n.inputs() {
-                    if !destinations.contains(&(n.id.as_str(), port)) {
+                    if n.input_required(port) && !destinations.contains(&(n.id.as_str(), port)) {
                         return Err(format!("Unconnected input: {}.{port}", n.name));
                     }
                 }
@@ -663,7 +682,7 @@ impl Document {
         let mut result = vec![];
         for n in &self.nodes {
             for (port, _) in n.inputs() {
-                if !drivers.contains_key(&(n.id.as_str(), port)) {
+                if n.input_required(port) && !drivers.contains_key(&(n.id.as_str(), port)) {
                     result.push(Diagnostic {
                         code: "unconnected_input".into(),
                         node: Some(n.id.clone()),
@@ -692,7 +711,9 @@ impl Document {
         let signal = |id: &str| format!("n_{}", self.node(id).unwrap().name);
         let source_signal = |edge: &Edge| {
             let source = self.node(&edge.from).unwrap();
-            if source.kind == Kind::Module {
+            if source.kind == Kind::Module
+                || (source.kind == Kind::Register && edge.source_port == "qn")
+            {
                 module_output_signal(source, &edge.source_port)
             } else {
                 signal(&edge.from)
@@ -731,6 +752,12 @@ impl Document {
             ]);
         }
         let mut rtl = format!("module {module_name} (\n{}\n);\n", ports.join(",\n"));
+        let complemented: BTreeSet<_> = self
+            .edges
+            .iter()
+            .filter(|e| e.source_port == "qn")
+            .map(|e| e.from.as_str())
+            .collect();
         for n in &self.nodes {
             if let NodeConfig::Module { outputs, .. } = &n.config {
                 for port in outputs {
@@ -752,13 +779,29 @@ impl Document {
                 );
             }
         }
+        for n in self
+            .nodes
+            .iter()
+            .filter(|n| n.kind == Kind::Register && complemented.contains(n.id.as_str()))
+        {
+            let net = module_output_signal(n, "qn");
+            let signed = if n.signed { " signed" } else { "" };
+            rtl += &format!(
+                "  wire{signed} [{}:0] {net};\n  assign {net} = ~n_{};\n",
+                n.width - 1,
+                n.name
+            );
+        }
         let drivers = self.drivers();
         for id in self.order()? {
             let n = self.node(&id)?;
             if n.kind == Kind::Input {
                 continue;
             }
-            let get = |port: &str| source_signal(drivers[&(id.as_str(), port)]);
+            let get = |port: &str| match drivers.get(&(id.as_str(), port)) {
+                Some(edge) => source_signal(edge),
+                None => shared_control(port).expect("validated input").to_owned(),
+            };
             let instance_clocked = matches!(&n.config, NodeConfig::Module { definition, width_override, .. } if clocked[&rtl_definition_name(definition, *width_override)]);
             rtl += &Self::rtl_statement(n, &n.kind, &signal(&id), instance_clocked, get)?;
         }
@@ -798,8 +841,10 @@ impl Document {
         }
         if *kind == Kind::Register {
             return Ok(format!(
-                "  always @(posedge las_clk) {} <= las_reset ? {}'d0 : {};\n",
+                "  always @(posedge {}) {} <= {} ? {}'d0 : {};\n",
+                get("clk"),
                 net,
+                get("rst"),
                 n.width,
                 get("d")
             ));

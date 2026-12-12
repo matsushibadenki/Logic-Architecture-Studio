@@ -115,8 +115,15 @@ impl Testbench {
         }
         let inputs = signals(doc, Kind::Input);
         let outputs = signals(doc, Kind::Output);
-        if doc.nodes.iter().any(|n| n.kind == Kind::Register) && !rows[0].reset {
-            return Err("Cycle 1 must assert reset".into());
+        if !rows[0].reset {
+            let drivers = doc.drivers();
+            if doc
+                .nodes
+                .iter()
+                .any(|n| n.kind == Kind::Register && !drivers.contains_key(&(n.id.as_str(), "rst")))
+            {
+                return Err("Cycle 1 must assert the shared reset".into());
+            }
         }
         for (i, row) in rows.iter().enumerate() {
             if !row.inputs.keys().eq(inputs.keys()) {

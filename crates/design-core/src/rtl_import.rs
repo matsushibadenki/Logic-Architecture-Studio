@@ -84,7 +84,7 @@ fn module_operations(
     let mut sources = BTreeMap::new();
     for n in &doc.nodes {
         for (port, _, _) in n.outputs() {
-            let name = if n.kind == Kind::Module {
+            let name = if n.kind == Kind::Module || (n.kind == Kind::Register && port == "qn") {
                 super::model::module_output_signal(n, port)
             } else {
                 format!("n_{}", n.name)
@@ -116,7 +116,14 @@ fn module_operations(
                 kind,
                 &format!("n_{}", n.name),
                 before.contains(".las_clk(las_clk)"),
-                |port| format!("@!{port}!@"),
+                |port| {
+                    if n.kind == Kind::Register && !drivers.contains_key(&(id.as_str(), port)) {
+                        return super::model::shared_control(port)
+                            .expect("register control")
+                            .to_owned();
+                    }
+                    format!("@!{port}!@")
+                },
             )?;
             if let Some(ports) = operands(pattern.trim(), after) {
                 matched = Some((kind, ports));

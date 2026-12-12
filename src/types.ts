@@ -125,7 +125,7 @@ export function inputPortNames(kind: Kind): string[] {
   if (kind === "input" || kind === "constant" || kind === "module") return [];
   if (["slice", "zero_extend", "sign_extend"].includes(kind)) return ["a"];
   if (kind === "concat") return ["hi", "lo"];
-  if (kind === "register") return ["d"];
+  if (kind === "register") return ["d", "clk", "rst"];
   if (kind === "not" || kind === "output") return ["a"];
   if (kind === "mux") return ["d0", "d1", "d2", "sel"];
   return ["a", "b"];
@@ -143,15 +143,37 @@ export function ports(n: Node): [string, number][] {
         ? name === "hi"
           ? n.config.high_width
           : n.config.low_width
-        : name === "sel"
-          ? 2
-          : n.width,
+        : name === "clk" || name === "rst"
+          ? 1
+          : name === "sel"
+            ? 2
+            : n.width,
   ]);
 }
 export function outputs(n: Node): [string, number, boolean][] {
   if (n.config?.type === "module")
     return n.config.outputs.map((p) => [p.name, p.width, p.signed]);
-  return n.kind === "output" ? [] : [["y", n.width, !!n.signed]];
+  if (n.kind === "output") return [];
+  if (n.kind === "register")
+    return [
+      ["y", n.width, !!n.signed],
+      ["qn", n.width, !!n.signed],
+    ];
+  return [["y", n.width, !!n.signed]];
+}
+export function inputRequired(n: Node, port: string): boolean {
+  return n.kind !== "register" || (port !== "clk" && port !== "rst");
+}
+export function portName(n: Node, port: string): string {
+  if (n.kind !== "register") return port;
+  const names: Record<string, string> = {
+    d: "D",
+    clk: "CLK",
+    rst: "RST",
+    y: "Q",
+    qn: "Q̅",
+  };
+  return names[port] ?? port;
 }
 export const kinds: Kind[] = [
   "input",
@@ -209,7 +231,8 @@ export interface Testbench {
 export function inputSigned(n: Node, port: string): boolean | undefined {
   if (n.config?.type === "module")
     return n.config.inputs.find((p) => p.name === port)?.signed;
-  if (port === "sel" && n.kind === "mux") return false;
+  if ((port === "sel" && n.kind === "mux") || !inputRequired(n, port))
+    return false;
   if (n.kind === "zero_extend" || n.kind === "sign_extend") return undefined;
   return !!n.signed;
 }

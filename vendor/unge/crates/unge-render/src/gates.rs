@@ -45,9 +45,10 @@ impl GateSymbol {
             }
         }
     }
-    pub(crate) fn output_anchor(self) -> [f32; 2] {
+    pub(crate) fn output_anchor(self, index: usize) -> [f32; 2] {
         match self {
-            Self::Register => [85.0, 32.0],
+            Self::Register if index == 0 => [85.0, 27.0],
+            Self::Register => [97.0, 73.0],
             Self::Input => [84.0, 50.0],
             _ if self.inverted() => [94.0, 50.0],
             _ => [82.0, 50.0],
@@ -67,8 +68,8 @@ impl GateSymbol {
             Self::Not => vec![vec![[12.0, 10.0], [82.0, 50.0], [12.0, 90.0], [12.0, 10.0]]],
             Self::Register => vec![
                 vec![[15., 8.], [85., 8.], [85., 92.], [15., 92.], [15., 8.]],
-                // Positive edge of the shared clock. D and Q are the data pins.
-                vec![[15., 52.], [26., 60.], [15., 68.]],
+                vec![[15., 44.], [25., 52.], [15., 60.]],
+                circle(91., 73.),
             ],
             Self::Input => vec![vec![
                 [16., 28.],
@@ -96,17 +97,18 @@ impl GateSymbol {
             paths.push(quadratic([3.0, 10.0], [35.0, 50.0], [3.0, 90.0]));
         }
         if self.inverted() {
-            paths.push(
-                (0..=24)
-                    .map(|i| {
-                        let a = std::f32::consts::TAU * i as f32 / 24.0;
-                        [88.0 + 6.0 * a.cos(), 50.0 + 6.0 * a.sin()]
-                    })
-                    .collect(),
-            );
+            paths.push(circle(88., 50.));
         }
         paths
     }
+}
+fn circle(x: f32, y: f32) -> Vec<[f32; 2]> {
+    (0..=24)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / 24.0;
+            [x + 6.0 * a.cos(), y + 6.0 * a.sin()]
+        })
+        .collect()
 }
 fn quadratic(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> Vec<[f32; 2]> {
     (0..=24)

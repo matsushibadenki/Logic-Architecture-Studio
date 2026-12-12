@@ -204,6 +204,11 @@ pub(crate) fn prepare(doc: &Document, source: &str, matches: &[Match]) -> Result
                                 aliases.insert(old_net, named_module_output(name, &port.name));
                             }
                         }
+                    } else if node.kind == Kind::Register {
+                        let old_net = named_module_output(old_name, "qn");
+                        if declared.contains(old_net.as_str()) {
+                            aliases.insert(old_net, named_module_output(name, "qn"));
+                        }
                     }
                     node.name = name.to_string();
                     used_matches += 1;

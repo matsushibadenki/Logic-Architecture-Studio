@@ -6,6 +6,8 @@ import { patch, action, native, nativeAction } from "../store";
 import {
   defaultConfig,
   inputSigned,
+  inputRequired,
+  portName,
   ports,
   outputs,
   kinds,
@@ -17,7 +19,7 @@ import {
 } from "../types";
 import {
   currentModuleAnnotation,
-  modulePortSample,
+  portSample,
   useSimulation,
 } from "../simulation";
 import { translation } from "../i18n";
@@ -40,6 +42,7 @@ export function Inspector({
   const scope = scoped ? instancePath : "";
   const hasPortValues =
     node?.kind === "module" ||
+    node?.kind === "register" ||
     (scoped && (node?.kind === "input" || node?.kind === "output"));
   const trace = useSimulation(scope !== undefined && hasPortValues);
   const annotation = currentModuleAnnotation(trace, snapshot);
@@ -53,7 +56,7 @@ export function Inspector({
   const inputs = ports(effectiveNode ?? node);
   const outputPorts = outputs(effectiveNode ?? node);
   const portValue = (port: string, output: boolean) =>
-    modulePortSample(annotation, scope, node, port, output);
+    portSample(annotation, scope, node, port, output);
   const hasSample =
     inputs.some(([port]) => portValue(port, false) !== undefined) ||
     outputPorts.some(([port]) => portValue(port, true) !== undefined);
@@ -120,7 +123,12 @@ export function Inspector({
             {["add", "sub"].includes(node.kind) && (
               <small>{t("wrapSemantics")}</small>
             )}
-            {node.kind === "register" && <small>{t("resetSemantics")}</small>}
+            {node.kind === "register" && (
+              <small>
+                {t("resetSemantics")}{" "}
+                <Hint text={t("sharedRegisterControls")} />
+              </small>
+            )}
           </div>
         </>
       )}
@@ -453,7 +461,7 @@ export function Inspector({
               <div key={port}>
                 <span className={`port-dot ${edge ? "connected" : ""}`} />
                 <code>
-                  {port}
+                  {portName(node, port)}
                   {inputSigned(node, port) ? " · s" : ""}
                 </code>
                 <span>{width}</span>
@@ -468,8 +476,10 @@ export function Inspector({
                       )
                     }
                   />
-                ) : (
+                ) : inputRequired(node, port) ? (
                   <span className="warning-dot" />
+                ) : (
+                  <Hint text={t("sharedRegisterControls")} />
                 )}
                 {value !== undefined && (
                   <samp
@@ -495,7 +505,7 @@ export function Inspector({
                   <div key={port}>
                     <span className="port-dot connected" />
                     <code>
-                      {port}
+                      {portName(node, port)}
                       {signed ? " · s" : ""}
                     </code>
                     <span>{width}</span>

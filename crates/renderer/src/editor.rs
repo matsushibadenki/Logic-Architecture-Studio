@@ -520,7 +520,13 @@ mod tests {
             let mut view = EditorView::default();
             view.viewport.zoom = 1.;
             view.viewport.origin = [0., 0.];
-            let from = unge_core::port_anchor(node_rect(d.node(source).unwrap()), 0, 1, true);
+            let source_node = d.node(source).unwrap();
+            let from = unge_core::port_anchor(
+                node_rect(source_node),
+                0,
+                source_node.outputs().len(),
+                true,
+            );
             let target_node = d.node(target).unwrap();
             let to = unge_core::port_anchor(
                 node_rect(target_node),

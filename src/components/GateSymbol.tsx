@@ -31,7 +31,7 @@ export function GateSymbol({
   const inverted = ["not", "nand", "nor", "xnor"].includes(kind);
   const disjunction = ["or", "nor", "xor", "xnor"].includes(kind);
   const specialOutline = {
-    register: "M15 8 H85 V92 H15 Z M15 52 L26 60 L15 68",
+    register: "M15 8 H85 V92 H15 Z M15 44 L25 52 L15 60",
     input: "M16 28 H68 L84 50 L68 72 H16 Z",
     output: "M16 50 L32 28 H84 V72 H32 Z",
   };
@@ -53,14 +53,19 @@ export function GateSymbol({
     kind === "input"
       ? []
       : register
-        ? [32]
+        ? [25, 52, 75]
         : kind === "output" || kind === "not"
           ? [50]
           : [25, 75];
-  const outputX = register ? 85 : kind === "input" ? 84 : inverted ? 94 : 82;
-  const outputLead = register
-    ? `M${left + outputX * ratio} ${top + 32 * ratio} H${left + size + 12} V${height / 2} H${NODE_WIDTH}`
-    : `M${left + outputX * ratio} ${height / 2} H${NODE_WIDTH}`;
+  const outputs =
+    kind === "output"
+      ? []
+      : register
+        ? [
+            [85, 27],
+            [97, 73],
+          ]
+        : [[kind === "input" ? 84 : inverted ? 94 : 82, 50]];
   return (
     <g
       className={tiny ? "node-gate-overview" : "node-gate"}
@@ -89,7 +94,18 @@ export function GateSymbol({
               />
             );
           })}
-          {kind !== "output" && <path d={outputLead} />}
+          {outputs.map(([x, y], i) => {
+            const at = (height * (i + 1)) / (outputs.length + 1);
+            const end = register
+              ? `H${left + size + 12} V${at} H${NODE_WIDTH}`
+              : `H${NODE_WIDTH}`;
+            return (
+              <path
+                key={y}
+                d={`M${left + x * ratio} ${top + y * ratio} ${end}`}
+              />
+            );
+          })}
         </>
       )}
       <g
@@ -99,23 +115,27 @@ export function GateSymbol({
         <path d={path} />
         {["xor", "xnor"].includes(kind) && <path d="M3 10 Q35 50 3 90" />}
         {inverted && <circle cx="88" cy="50" r="6" />}
+        {register && <circle cx="91" cy="73" r="6" />}
         {register && zoom >= 0.4 && (
           <g
             className="schematic-pin-labels"
             textAnchor="middle"
             dominantBaseline="central"
           >
-            <text x="31.5" y="32">
+            <text x="31.5" y="25">
               D
             </text>
-            <text x="69" y="32">
+            <text x="69" y="27">
               Q
             </text>
-            <text x="50" y="60">
+            <text x="42.5" y="52">
               CLK
             </text>
-            <text x="50" y="79">
+            <text x="37.5" y="75">
               RST
+            </text>
+            <text x="70" y="73">
+              Q̅
             </text>
           </g>
         )}

@@ -73,6 +73,8 @@ export type Simulation = {
     values: Record<string, string>;
     register_d: Record<string, string>;
     module_ports?: Record<string, ModulePortValues>;
+    register_ports?: Record<string, ModulePortValues>;
+    register_scopes?: Record<string, Record<string, ModulePortValues>>;
     module_scopes?: Record<
       string,
       { boundary: Record<string, string>; ports?: ModulePortValues }
@@ -153,7 +155,7 @@ export function currentModuleAnnotation(
   return trace.annotation ?? undefined;
 }
 
-export function modulePortSample(
+export function portSample(
   annotation: ReturnType<typeof currentModuleAnnotation>,
   scope: string | undefined,
   node: Node,
@@ -161,6 +163,12 @@ export function modulePortSample(
   output: boolean,
 ): string | undefined {
   if (!annotation || scope === undefined) return undefined;
+  if (node.kind === "register") {
+    const values = scope
+      ? annotation.register_scopes?.[scope]?.[node.id]
+      : annotation.register_ports?.[node.id];
+    return values?.[output ? "outputs" : "inputs"][port];
+  }
   if (node.kind === "module") {
     const values = scope
       ? annotation.module_scopes?.[`${scope}/${node.id}`]?.ports

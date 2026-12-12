@@ -17,6 +17,7 @@ import { patch, action, selectNodes } from "../store";
 import { translation } from "../i18n";
 import {
   inputSigned,
+  portName,
   outputs,
   ports,
   symbols,
@@ -36,7 +37,7 @@ import {
 import { Hint, IconButton } from "./ui";
 import {
   currentModuleAnnotation,
-  modulePortSample,
+  portSample,
   useSimulation,
 } from "../simulation";
 export function CircuitCanvas({
@@ -71,12 +72,11 @@ export function CircuitCanvas({
     ? (instancePath ?? (instance || undefined))
     : "";
   const portValue = (node: Node, port: string, output: boolean) =>
-    modulePortSample(moduleAnnotation, moduleScope, node, port, output);
+    portSample(moduleAnnotation, moduleScope, node, port, output);
   const marks = highlight?.scopes[path];
   const scope = marks?.definition === (definition ?? null) ? marks : undefined;
   const tracedEdges = useMemo(() => new Set(scope?.edges), [scope]);
   const values = highlight ? scope?.values : !definition ? sample?.values : undefined;
-  const registerD = !definition && !highlight ? sample?.register_d : undefined;
   const t = translation(snapshot.locale),
     svg = useRef<SVGSVGElement>(null);
   const [mode, setMode] = useState<"select" | "connect">("select");
@@ -154,6 +154,7 @@ export function CircuitCanvas({
       center = nodeHeight(n) / 2;
     const hasOwnPortRows =
       n.kind === "module" ||
+      n.kind === "register" ||
       (moduleScope && (n.kind === "input" || n.kind === "output"));
     const top =
       !values || hasOwnPortRows
@@ -517,6 +518,10 @@ export function CircuitCanvas({
           const route = routes[e.id];
           if (!route) return null;
           const out = outputs(a).find((p) => p[0] === (e.source_port ?? "y"));
+          const wireValue =
+            a.kind === "register" || a.kind === "module"
+              ? portValue(a, e.source_port ?? "y", true)
+              : values?.[a.id];
           const outputIndex = Math.max(
             0,
             outputs(a).findIndex((p) => p[0] === (e.source_port ?? "y")),
@@ -580,8 +585,8 @@ export function CircuitCanvas({
                   y={a.y + portY(a, outputIndex, true) - 12}
                 >
                   {out && out[1] > 1 ? `/${out[1]}` : ""}
-                  {values?.[a.id] != null && (!highlight || tracedEdges.has(e.id))
-                    ? ` · ${values[a.id]}`
+                  {wireValue != null && (!highlight || tracedEdges.has(e.id))
+                    ? ` · ${wireValue}`
                     : ""}
                 </text>
               )}
@@ -766,8 +771,9 @@ export function CircuitCanvas({
                   zoom={safeScale}
                 />
               )}
-              {values?.[n.id] != null && (
-                <>
+              {values?.[n.id] != null &&
+                (n.kind !== "register" ||
+                  portValue(n, "y", true) === undefined) && (
                   <text
                     className="node-live-value"
                     x={14}
@@ -777,13 +783,7 @@ export function CircuitCanvas({
                     {n.kind === "register" ? "Q = " : ""}
                     {values[n.id]}
                   </text>
-                  {registerD?.[n.id] != null && (
-                    <text className="node-live-d" x={14} y={h / 2 + 29}>
-                      D = {registerD[n.id]}
-                    </text>
-                  )}
-                </>
-              )}
+                )}
               {ports(n).map(([p, width], i) => {
                 const connected = snapshot.document.edges.some(
                   (e) => e.to === n.id && e.port === p,
@@ -836,7 +836,7 @@ export function CircuitCanvas({
                       />
                     ) : null}
                     <text x="12" y={labelY(n, i)}>
-                      {p}
+                      {portName(n, p)}
                       <tspan className="port-width">
                         {width > 1 ? `[${width - 1}:0]` : ""}
                         {inputSigned(n, p) ? " s" : ""}
@@ -891,7 +891,7 @@ export function CircuitCanvas({
                     y={labelY(n, outputIndex, true)}
                     textAnchor="end"
                   >
-                    {n.kind === "register" ? "q" : port}
+                    {portName(n, port)}
                     {width > 1 ? `[${width - 1}:0]` : ""}
                     {signed ? " s" : ""}
                   </text>

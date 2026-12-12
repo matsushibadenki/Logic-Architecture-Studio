@@ -465,7 +465,11 @@ impl Document {
                     self.edges.push(Edge {
                         id,
                         from: from.clone(),
-                        source_port: "y".into(),
+                        source_port: if source.kind == Kind::Module {
+                            "y".into()
+                        } else {
+                            e.source_port.clone()
+                        },
                         to: to.clone(),
                         port: if target.kind == Kind::Module {
                             "a".into()
@@ -609,7 +613,9 @@ impl Document {
         for n in self.nodes.iter().filter(|n| selected.contains(&n.id)) {
             for (port, width) in n.inputs() {
                 let driver = self.edges.iter().find(|e| e.to == n.id && e.port == port);
-                if driver.is_some_and(|e| selected.contains(&e.from)) {
+                if driver.is_some_and(|e| selected.contains(&e.from))
+                    || (driver.is_none() && !n.input_required(port))
+                {
                     continue;
                 }
                 let key = driver
@@ -664,6 +670,9 @@ impl Document {
                     .iter()
                     .filter(|e| e.from == n.id && e.source_port == port)
                     .collect();
+                if n.kind == Kind::Register && port == "qn" && outgoing.is_empty() {
+                    continue;
+                }
                 if !outgoing.is_empty() && outgoing.iter().all(|e| selected.contains(&e.to)) {
                     continue;
                 }

@@ -346,9 +346,13 @@ impl Trace {
                 .by_id(via)
                 .ok_or("Unknown register input wire")?;
             if !pre
-                || self.cycles[index].reset
+                || edge.port != "d"
                 || edge.from != id
                 || self.document.node(&edge.to)?.kind != Kind::Register
+                || drivers[edge.to.as_str()]
+                    .iter()
+                    .any(|e| matches!(e.port.as_str(), "clk" | "rst"))
+                || self.cycles[index].reset
             {
                 return Err("Wire is not a captured register input at this sample".into());
             }
@@ -374,14 +378,20 @@ impl Trace {
             };
             let mut origin = Value::Null;
             let mut mux_choice = None;
+            let mut shared_reset = false;
             if node.kind == Kind::Register {
-                // Before this edge, Q holds the preceding post-edge sample.
-                if pre {
+                let edges = drivers.get(id).map_or(&[][..], Vec::as_slice);
+                let wired_clock = edges.iter().any(|edge| edge.port == "clk");
+                let wired_reset = edges.iter().any(|edge| edge.port == "rst");
+                shared_reset = !pre && !wired_clock && !wired_reset && self.cycles[index].reset;
+                // Explicit clocks can capture several times within a row. The
+                // single pre-shared-edge snapshot only describes shared captures.
+                if pre && !wired_clock {
                     if let Some(i) = index.checked_sub(1) {
                         origin = json!({"node":id,"index":i,"pre":false});
                     }
-                } else if !self.cycles[index].reset {
-                    if let Some(edge) = drivers.get(id).and_then(|edges| edges.first()) {
+                } else if !pre && !wired_clock && !wired_reset && !shared_reset {
+                    if let Some(edge) = edges.iter().find(|edge| edge.port == "d") {
                         origin = json!({"node":edge.from,"index":index,"pre":true,"via":edge.id});
                     }
                 }
@@ -390,9 +400,9 @@ impl Trace {
                     let selector = edges
                         .iter()
                         .find(|edge| edge.port == "sel")
-                        .and_then(|edge| now.get(&edge.from))
+                        .map(|edge| self.document.edge_value(edge, &now))
                         .ok_or("Missing MUX selector sample")?;
-                    mux_choice = Some((*selector, design_core::mux_data_port(*selector)));
+                    mux_choice = Some((selector, design_core::mux_data_port(selector)));
                 }
                 for edge in edges {
                     if mode == FaninMode::Selected
@@ -424,7 +434,7 @@ impl Trace {
             rows.push(json!({"id":id,"name":name,"value":value,
                 "previous":prior.map(format),"delta":prior.map(|v|format!("0x{:X}",bits ^ v)),
                 "mux_choice":mux_choice.map(|(selector,port)| json!({"selector":selector,"port":port})),
-                "origin":origin,"reset":node.kind == Kind::Register && !pre && self.cycles[index].reset}));
+                "origin":origin,"reset":shared_reset}));
         }
         for (path, marks) in &mut scopes {
             if let Some(instance) = self.origins.instances.get(path) {
@@ -542,6 +552,7 @@ impl Trace {
             .map(|node| (&node.id, format(node, sample.values[&node.id])))
             .collect();
         let mut register_d = BTreeMap::new();
+        let mut controls: BTreeMap<&str, BTreeMap<&str, String>> = BTreeMap::new();
         for edge in &self.document.edges {
             let target = self
                 .document
@@ -551,10 +562,46 @@ impl Trace {
             if target.kind == Kind::Register
                 && (!native || !self.origins.nodes.contains_key(&target.id))
             {
-                register_d.insert(&edge.to, format(target, sample.values[&edge.from]));
+                let bits = self.document.edge_value(edge, &sample.values);
+                let value = if edge.port == "d" {
+                    let d = format(target, bits);
+                    register_d.insert(&edge.to, d.clone());
+                    d
+                } else if self.radix == 16 {
+                    format!("0x{bits:X}")
+                } else {
+                    bits.to_string()
+                };
+                controls
+                    .entry(&edge.to)
+                    .or_default()
+                    .insert(&edge.port, value);
             }
         }
-        json!({"values":values,"register_d":register_d})
+        let mut register_ports = BTreeMap::new();
+        let mut register_scopes = BTreeMap::<&str, BTreeMap<&str, Value>>::new();
+        for node in self
+            .document
+            .nodes
+            .iter()
+            .filter(|node| node.kind == Kind::Register)
+        {
+            let scope = self.origins.nodes.get(&node.id);
+            if native && scope.is_some() {
+                continue;
+            }
+            let q = sample.values[&node.id];
+            let ports = json!({
+                "inputs":controls.get(node.id.as_str()),
+                "outputs":{"y":format(node,q), "qn":format(node, !q & design_core::mask(node.width))}
+            });
+            if let Some((path, id)) = scope {
+                register_scopes.entry(path).or_default().insert(id, ports);
+            } else {
+                register_ports.insert(&node.id, ports);
+            }
+        }
+        json!({"values":values,"register_d":register_d,"register_ports":register_ports,"register_scopes":register_scopes})
     }
 
     fn check_request(&self, revision: u64, args: &Value) -> Result<(), String> {
@@ -569,7 +616,7 @@ impl Trace {
 
     fn vcd(&self) -> String {
         use std::fmt::Write;
-        let mut out = String::from("$version Logic Architecture Studio $end\n$comment Rust two-state bit-vector samples after each rising edge. 1 ns per sample is synthetic; no propagation or pre-reset state is modeled. $end\n$timescale 1 ns $end\n$scope module logic $end\n$var wire 1 rst reset $end\n");
+        let mut out = String::from("$version Logic Architecture Studio $end\n$comment Rust two-state bit-vector samples after each stimulus row. The 1 ns spacing is synthetic. $end\n$timescale 1 ns $end\n$scope module logic $end\n$var wire 1 rst reset $end\n");
         for (index, node) in self.document.nodes.iter().enumerate() {
             writeln!(
                 out,
@@ -580,6 +627,17 @@ impl Trace {
                 node.width - 1
             )
             .unwrap();
+            if node.kind == Kind::Register {
+                writeln!(
+                    out,
+                    "$var wire {} qn{} las_qn_{} [{}:0] $end",
+                    node.width,
+                    index,
+                    node.name,
+                    node.width - 1
+                )
+                .unwrap();
+            }
         }
         out.push_str("$upscope $end\n$enddefinitions $end\n");
         for (cycle, sample) in self.samples.iter().enumerate() {
@@ -599,6 +657,15 @@ impl Trace {
                         width = usize::from(node.width)
                     )
                     .unwrap();
+                    if node.kind == Kind::Register {
+                        writeln!(
+                            out,
+                            "b{:0width$b} qn{index}",
+                            !value & design_core::mask(node.width),
+                            width = usize::from(node.width)
+                        )
+                        .unwrap();
+                    }
                 }
             }
             if cycle == 0 {
@@ -1176,8 +1243,9 @@ mod tests {
             .unwrap();
         let source = exported["source"].as_str().unwrap();
         assert!(source.contains("$var wire 3 s2 n_acc [2:0] $end"));
-        assert!(source.contains("#3\n0rst\nb100 s1\nb001 s2\nb001 s3"));
-        assert!(source.contains("#4\n1rst\nb111 s0\nb111 s1\nb000 s2\nb000 s3"));
+        assert!(source.contains("$var wire 3 qn2 las_qn_acc [2:0] $end"));
+        assert!(source.contains("#3\n0rst\nb100 s1\nb001 s2\nb110 qn2\nb001 s3"));
+        assert!(source.contains("#4\n1rst\nb111 s0\nb111 s1\nb000 s2\nb111 qn2\nb000 s3"));
         assert!(source.ends_with("#5\n"));
         let mut workspace = Workspace::default();
         for n in &mut Arc::make_mut(&mut workspace.document).nodes {

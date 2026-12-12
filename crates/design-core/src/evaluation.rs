@@ -18,6 +18,30 @@ pub(crate) struct EvaluationPlan<'a> {
     drivers: BTreeMap<(&'a str, &'a str), &'a Edge>,
 }
 
+struct Register<'a> {
+    id: &'a str,
+    data: &'a Edge,
+    clock: Option<&'a Edge>,
+    reset: Option<&'a Edge>,
+}
+
+impl Register<'_> {
+    fn capture(
+        &self,
+        plan: &EvaluationPlan<'_>,
+        values: &BTreeMap<String, u64>,
+        shared_reset: bool,
+    ) -> u64 {
+        if self.reset.map_or(shared_reset, |reset| {
+            plan.document.edge_value(reset, values) != 0
+        }) {
+            0
+        } else {
+            plan.document.edge_value(self.data, values)
+        }
+    }
+}
+
 impl<'a> EvaluationPlan<'a> {
     fn new(document: &'a Document) -> Result<Self, String> {
         document.validate(true)?;
@@ -75,7 +99,10 @@ impl<'a> EvaluationPlan<'a> {
         let mut values: BTreeMap<String, u64> = BTreeMap::new();
         for n in &self.order {
             let id = &n.id;
-            let get = |port: &str| values[&self.drivers[&(id.as_str(), port)].from];
+            let get = |port: &str| {
+                self.document
+                    .edge_value(self.drivers[&(id.as_str(), port)], &values)
+            };
             let value = match n.kind {
                 Kind::Module => return Err("Unelaborated module".into()),
                 Kind::Input => {
@@ -128,9 +155,71 @@ impl<'a> EvaluationPlan<'a> {
         }
         Ok(values)
     }
+
+    fn registers(&self) -> Vec<Register<'a>> {
+        self.order
+            .iter()
+            .filter(|node| node.kind == Kind::Register)
+            .map(|node| {
+                let id = node.id.as_str();
+                Register {
+                    id,
+                    data: self.drivers[&(id, "d")],
+                    clock: self.drivers.get(&(id, "clk")).copied(),
+                    reset: self.drivers.get(&(id, "rst")).copied(),
+                }
+            })
+            .collect()
+    }
+
+    // Settle one wave of simultaneous captures before checking derived clocks again.
+    fn settle_clocks(
+        &self,
+        regs: &[Register<'_>],
+        levels: &mut [bool],
+        states: &mut BTreeMap<String, u64>,
+        inputs: &BTreeMap<String, u64>,
+        mut values: BTreeMap<String, u64>,
+        reset: bool,
+    ) -> Result<BTreeMap<String, u64>, String> {
+        for wave in 0..=64 {
+            let mut changed = false;
+            for (reg, level) in regs.iter().zip(levels.iter_mut()) {
+                let Some(clock) = reg.clock else { continue };
+                let high = self.document.edge_value(clock, &values) != 0;
+                if high && !*level {
+                    let next = reg.capture(self, &values, reset);
+                    let state = states.get_mut(reg.id).expect("register state");
+                    changed |= *state != next;
+                    *state = next;
+                }
+                *level = high;
+            }
+            if !changed {
+                return Ok(values);
+            }
+            if wave == 64 {
+                return Err("Wired clocks did not settle within 64 capture waves".into());
+            }
+            values = self.values(inputs, states)?;
+        }
+        unreachable!()
+    }
 }
 
 impl Document {
+    /// Resolve the bits on an edge from a validated, elaborated sample.
+    pub fn edge_value(&self, edge: &Edge, values: &BTreeMap<String, u64>) -> u64 {
+        let bits = values[&edge.from];
+        if edge.source_port == "qn" {
+            let source = self.nodes.by_id(&edge.from).expect("validated source");
+            if source.kind == Kind::Register {
+                return !bits & mask(source.width);
+            }
+        }
+        bits
+    }
+
     pub fn evaluate(
         &self,
         inputs: &BTreeMap<String, u64>,
@@ -172,7 +261,7 @@ impl Document {
             .map(|n| (n.name.clone(), n.decimal(values[&n.id])))
             .collect()
     }
-    /// Evaluate the combinational logic immediately before a sampled clock edge.
+    /// Evaluate the circuit after input-driven clock events, before the shared edge.
     pub fn pre_edge_values(
         &self,
         cycle: &CycleInput,
@@ -187,7 +276,25 @@ impl Document {
             };
             registers.insert(node.id.clone(), bits);
         }
-        EvaluationPlan::new(self)?.values(&inputs, &registers)
+        let plan = EvaluationPlan::new(self)?;
+        let values = plan.values(&inputs, &registers)?;
+        let regs = plan.registers();
+        let mut levels = regs
+            .iter()
+            .map(|reg| {
+                previous
+                    .zip(reg.clock)
+                    .is_some_and(|(sample, clock)| self.edge_value(clock, &sample.values) != 0)
+            })
+            .collect::<Vec<_>>();
+        plan.settle_clocks(
+            &regs,
+            &mut levels,
+            &mut registers,
+            &inputs,
+            values,
+            cycle.reset,
+        )
     }
 
     pub fn simulate_cycles(&self, cycles: &[CycleInput]) -> Result<Vec<CycleSample>, String> {
@@ -198,38 +305,43 @@ impl Document {
         if cycles.len().saturating_mul(self.nodes.len()) > 524_288 {
             return Err("Trace exceeds 524288 node samples; use fewer cycles".into());
         }
-        if cycles.is_empty() || cycles.len() > 256 || !cycles[0].reset {
-            return Err("Supply 1–256 cycles, starting with reset".into());
+        if cycles.is_empty() || cycles.len() > 256 {
+            return Err("Supply 1–256 cycles".into());
         }
-        let register_inputs = self
-            .edges
-            .iter()
-            .filter(|edge| {
-                self.node(&edge.to)
-                    .is_ok_and(|node| node.kind == Kind::Register)
-            })
-            .collect::<Vec<_>>();
-        if register_inputs.is_empty() {
+        let regs = plan.registers();
+        if regs.is_empty() {
             return Err("Cycle simulation requires a register".into());
         }
-        let mut registers = register_inputs
-            .iter()
-            .map(|edge| (edge.to.clone(), 0))
-            .collect();
+        if regs.iter().any(|reg| reg.reset.is_none()) && !cycles[0].reset {
+            return Err("Cycle 1 must assert the shared reset".into());
+        }
+        let mut registers = regs.iter().map(|reg| (reg.id.to_owned(), 0)).collect();
+        let mut levels = vec![false; regs.len()];
         let mut samples = Vec::with_capacity(cycles.len());
         for cycle in cycles {
             let inputs = self.parse_signals(&cycle.inputs, Kind::Input)?;
-            let before = plan.values(&inputs, &registers)?;
-            registers = register_inputs
-                .iter()
-                .map(|edge| {
-                    (
-                        edge.to.clone(),
-                        if cycle.reset { 0 } else { before[&edge.from] },
-                    )
-                })
-                .collect();
+            let initial = plan.values(&inputs, &registers)?;
+            let before = plan.settle_clocks(
+                &regs,
+                &mut levels,
+                &mut registers,
+                &inputs,
+                initial,
+                cycle.reset,
+            )?;
+            for reg in regs.iter().filter(|reg| reg.clock.is_none()) {
+                *registers.get_mut(reg.id).expect("register state") =
+                    reg.capture(&plan, &before, cycle.reset);
+            }
             let after = plan.values(&inputs, &registers)?;
+            let after = plan.settle_clocks(
+                &regs,
+                &mut levels,
+                &mut registers,
+                &inputs,
+                after,
+                cycle.reset,
+            )?;
             samples.push(CycleSample {
                 reset: cycle.reset,
                 outputs: self.sample_outputs(&after),
@@ -243,5 +355,85 @@ impl Document {
             });
         }
         Ok(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wired_registers_hold_reset_and_cascade_through_the_inverted_port() {
+        let doc: Document = serde_json::from_value(json!({"name":"DFlipFlops","nodes":[
+            {"id":"data","name":"data","kind":"input","width":1,"x":0,"y":0},
+            {"id":"clock","name":"clock","kind":"input","width":1,"x":0,"y":320},
+            {"id":"clear","name":"clear","kind":"input","width":1,"x":0,"y":640},
+            {"id":"one","name":"one","kind":"constant","width":1,"config":{"type":"constant","value":"1"},"x":0,"y":960},
+            {"id":"a","name":"ff_a","kind":"register","width":1,"x":350,"y":0},
+            {"id":"b","name":"ff_b","kind":"register","width":1,"x":350,"y":400},
+            {"id":"q","name":"value","kind":"output","width":1,"x":700,"y":0},
+            {"id":"qn","name":"inverted","kind":"output","width":1,"x":700,"y":320},
+            {"id":"cascade","name":"cascade","kind":"output","width":1,"x":700,"y":640}
+        ],"edges":[
+            {"id":"ad","from":"data","to":"a","port":"d"},
+            {"id":"ac","from":"clock","to":"a","port":"clk"},
+            {"id":"ar","from":"clear","to":"a","port":"rst"},
+            {"id":"bd","from":"one","to":"b","port":"d"},
+            {"id":"bc","from":"a","source_port":"qn","to":"b","port":"clk"},
+            {"id":"br","from":"clear","to":"b","port":"rst"},
+            {"id":"aq","from":"a","to":"q","port":"a"},
+            {"id":"an","from":"a","source_port":"qn","to":"qn","port":"a"},
+            {"id":"bq","from":"b","to":"cascade","port":"a"}
+        ]})).unwrap();
+        let cycles = [
+            (0, 1, 1),
+            (1, 1, 0),
+            (1, 0, 0),
+            (1, 1, 0),
+            (1, 1, 1),
+            (1, 0, 1),
+            (1, 1, 1),
+            (1, 0, 0),
+            (1, 1, 0),
+            (1, 0, 0),
+            (0, 1, 0),
+        ]
+        .map(|(data, clock, clear): (u8, u8, u8)| CycleInput {
+            reset: false,
+            inputs: BTreeMap::from([
+                ("data".into(), data.to_string()),
+                ("clock".into(), clock.to_string()),
+                ("clear".into(), clear.to_string()),
+            ]),
+        });
+        let samples = doc.simulate_cycles(&cycles).unwrap();
+        assert_eq!(
+            samples
+                .iter()
+                .map(|s| s.outputs["value"].as_str())
+                .collect::<Vec<_>>(),
+            ["0", "0", "0", "1", "1", "1", "0", "0", "1", "1", "0"]
+        );
+        assert!(samples
+            .iter()
+            .all(|s| s.outputs["inverted"] != s.outputs["value"]));
+        assert!(samples[..10].iter().all(|s| s.outputs["cascade"] == "0"));
+        assert_eq!(samples[10].outputs["cascade"], "1");
+        let (nested, _) = doc.group_module(&["a".into(), "b".into()], "Pair").unwrap();
+        let nested_samples = nested.simulate_cycles(&cycles).unwrap();
+        assert!(samples
+            .iter()
+            .zip(nested_samples)
+            .all(|(a, b)| a.outputs == b.outputs));
+        let rtl = nested.rtl().unwrap();
+        assert!(rtl.contains("always @(posedge las_out_4_ff_a_qn) n_ff_b"));
+        assert!(rtl.contains("assign las_out_4_ff_a_qn = ~n_ff_a;"));
+        let mut invalid = doc;
+        invalid.nodes.update("clock", |n| n.width = 2).unwrap();
+        assert!(invalid
+            .validate(false)
+            .unwrap_err()
+            .contains("Width mismatch"));
     }
 }

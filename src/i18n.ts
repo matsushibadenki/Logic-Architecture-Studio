@@ -206,6 +206,8 @@ const en = {
   numericSemantics: "Unsigned · 0/1",
   wrapSemantics: "Wrap modulo 2^width",
   resetSemantics: "Rising edge · synchronous active-high reset to 0",
+  sharedRegisterControls:
+    "An unwired CLK uses the shared clock. An unwired RST uses the shared reset.",
 
   importProject: "Open design",
   exportProject: "Save design",
@@ -654,6 +656,8 @@ const ja: Dictionary = {
   numericSemantics: "符号なし · 0/1",
   wrapSemantics: "指定幅で折り返し（mod 2^width）",
   resetSemantics: "立ち上がり · 同期Highリセット → 0",
+  sharedRegisterControls:
+    "CLKが未接続の場合は共通クロックを、RSTが未接続の場合は共通リセットを使います。",
 
   importProject: "設計を開く",
   exportProject: "設計を保存",
@@ -1095,6 +1099,8 @@ const zh: Dictionary = {
   numericSemantics: "无符号 · 0/1",
   wrapSemantics: "按位宽回绕（mod 2^width）",
   resetSemantics: "上升沿 · 同步高电平复位 → 0",
+  sharedRegisterControls:
+    "CLK 未连接时使用共用时钟，RST 未连接时使用共用复位信号。",
 
   importProject: "打开设计",
   exportProject: "保存设计",

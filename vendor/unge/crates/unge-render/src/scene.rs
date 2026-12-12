@@ -78,6 +78,7 @@ struct RenderEdge {
     blocked: bool,
     bounds: Rect,
     source_type: String,
+    source_port: String,
     signal_width: Option<u8>,
     from: (Id, usize),
     to: (Id, usize),
@@ -121,6 +122,7 @@ impl RenderEdge {
             blocked: false,
             bounds: route_bounds(&points),
             source_type: from.type_id.clone(),
+            source_port: edge.from.port.clone(),
             signal_width: match from.outputs[i].data_type {
                 unge_core::DataType::Bits { width, .. } => Some(width),
                 _ => None,
@@ -931,10 +933,18 @@ impl SceneIndex {
                             .quads
                             .push(Quad::line([x - 4.0, y + 5.0], [x + 4.0, y - 5.0], color));
                     }
-                    let mut text = match signal
-                        .filter(|_| traced != Some(false))
-                        .and_then(|l| l.state.as_ref())
-                    {
+                    let mut text = match signal.filter(|_| traced != Some(false)).and_then(|l| {
+                        l.port_values
+                            .as_ref()
+                            .and_then(|values| values.outputs.get(&edge.source_port))
+                            .or_else(|| {
+                                if edge.source_port == "qn" {
+                                    None
+                                } else {
+                                    l.state.as_ref()
+                                }
+                            })
+                    }) {
                         Some(value) if width > 1 => format!("/{width} · {value}"),
                         Some(value) => value.clone(),
                         None if width > 1 => format!("/{width}"),
@@ -1308,10 +1318,11 @@ impl SceneIndex {
                     if is_register && viewport.zoom >= 0.40 {
                         let scale = size / 100.;
                         for (text, x, y, width) in [
-                            ("D", 21., 23., 21.),
-                            ("Q", 59., 23., 20.),
-                            ("CLK", 30., 51., 40.),
-                            ("RST", 30., 70., 40.),
+                            ("D", 21., 16., 21.),
+                            ("Q", 59., 18., 20.),
+                            ("CLK", 26., 43., 33.),
+                            ("RST", 20., 66., 35.),
+                            ("Q̅", 60., 64., 20.),
                         ] {
                             scene.labels.push(TextLabel {
                                 text: text.into(),
@@ -1459,7 +1470,9 @@ impl SceneIndex {
                         after_quad,
                     });
                 }
-                if let Some(state) = state {
+                if let Some(state) = state.filter(|_| {
+                    !labels.is_some_and(|l| l.symbol == "D/Q" && l.port_values.is_some())
+                }) {
                     let is_register = labels.is_some_and(|l| l.symbol == "D/Q");
                     let value = if is_register {
                         format!("Q = {state}")
@@ -1513,7 +1526,10 @@ impl SceneIndex {
                             let anchor = port_anchor(rect, i, names.len(), output)[1];
                             let center = rect.y + rect.height * 0.5;
                             let mut y = anchor - if gate.is_some() { 34.0 } else { 15.0 };
-                            if state.is_some() && gate.is_none() {
+                            if state.is_some()
+                                && gate.is_none()
+                                && labels.and_then(|v| v.port_values.as_ref()).is_none()
+                            {
                                 y = if anchor <= center {
                                     y.min(center - 43.0)
                                 } else {
@@ -1536,8 +1552,15 @@ impl SceneIndex {
                                 text: if viewport.zoom >= 0.65 {
                                     label_text(localized, name, locale)
                                 } else {
-                                    if output && labels.is_some_and(|label| label.symbol == "D/Q") {
-                                        "q".into()
+                                    if labels.is_some_and(|label| label.symbol == "D/Q") {
+                                        match name.as_str() {
+                                            "y" => "Q",
+                                            "qn" => "Q̅",
+                                            "clk" => "CLK",
+                                            "rst" => "RST",
+                                            _ => "D",
+                                        }
+                                        .into()
                                     } else {
                                         name.clone()
                                     }
@@ -1755,7 +1778,7 @@ fn draw_gate_leads(
     for i in 0..inputs {
         let anchor = port_anchor(rect, i, inputs, false);
         let y = if gate == crate::GateSymbol::Register {
-            32.0
+            [25., 52., 75.][i]
         } else if inputs == 1 {
             50.0
         } else if i == 0 {
@@ -1776,13 +1799,13 @@ fn draw_gate_leads(
             quads.push(Quad::stroke(a, b, color, width));
         }
     }
-    if outputs != 0 {
-        let [x, y] = gate.output_anchor();
+    for index in 0..outputs {
+        let [x, y] = gate.output_anchor(index);
         let pin = [
             bounds.x + x * bounds.width / 100.0,
             bounds.y + y * bounds.height / 100.0,
         ];
-        let anchor = port_anchor(rect, 0, outputs, true);
+        let anchor = port_anchor(rect, index, outputs, true);
         if pin[1] == anchor[1] {
             quads.push(Quad::stroke(pin, anchor, color, width));
         } else {

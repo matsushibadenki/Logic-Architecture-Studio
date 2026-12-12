@@ -28,11 +28,17 @@ pub fn poll(app: &tauri::AppHandle, annotation_cursor: &mut Option<String>) -> R
         let values = serde_json::from_value(sample["values"].take()).map_err(decode_error)?;
         let register_d =
             serde_json::from_value(sample["register_d"].take()).map_err(decode_error)?;
-        let module_ports = if sample["module_ports"].is_null() {
-            Default::default()
-        } else {
-            serde_json::from_value(sample["module_ports"].take()).map_err(decode_error)?
-        };
+        let mut port_values: std::collections::BTreeMap<String, studio_renderer::PortValues> =
+            if sample["module_ports"].is_null() {
+                Default::default()
+            } else {
+                serde_json::from_value(sample["module_ports"].take()).map_err(decode_error)?
+            };
+        if !sample["register_ports"].is_null() {
+            let register_ports: std::collections::BTreeMap<String, studio_renderer::PortValues> =
+                serde_json::from_value(sample["register_ports"].take()).map_err(decode_error)?;
+            port_values.extend(register_ports);
+        }
         let fanin = if sample["fanin"].is_object() {
             Some(studio_renderer::FaninMarks {
                 edges: serde_json::from_value(sample["fanin"]["edges"].take())
@@ -50,7 +56,7 @@ pub fn poll(app: &tauri::AppHandle, annotation_cursor: &mut Option<String>) -> R
         let mut native = shared.lock().unwrap();
         native
             .renderer
-            .set_signal_sample(revision, values, register_d, module_ports, fanin);
+            .set_signal_sample(revision, values, register_d, port_values, fanin);
         native.dirty = true;
         *annotation_cursor = Some(stamp);
     }

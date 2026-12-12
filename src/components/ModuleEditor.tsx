@@ -6,6 +6,7 @@ import { action, rpc } from "../store";
 import { translation } from "../i18n";
 import {
   ports,
+  inputRequired,
   type ModuleDefinition,
   type Operation,
   type Snapshot,
@@ -92,7 +93,10 @@ export function ModuleEditor({
     );
     return graph.nodes.flatMap((node) =>
       ports(node)
-        .filter(([port]) => !connected.has(`${node.id}.${port}`))
+        .filter(
+          ([port]) =>
+            inputRequired(node, port) && !connected.has(`${node.id}.${port}`),
+        )
         .map(([port]) => ({
           code: "unconnected",
           node: node.id,
