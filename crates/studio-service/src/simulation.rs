@@ -118,7 +118,7 @@ impl Session {
     pub(crate) fn native_annotation(&self, revision: u64, stimulus_version: u64) -> Value {
         self.trace
             .as_ref()
-            .filter(|t| t.revision == revision && t.matches_stimulus(stimulus_version))
+            .filter(|t| t.is_current(revision, stimulus_version))
             .map(|t| {
                 let mut sample = t.root_sample(true);
                 sample["module_ports"] = t.root_module_ports();
@@ -193,7 +193,7 @@ impl Session {
             }
             "simulation.select" => {
                 let trace = self.trace.as_mut().ok_or("No simulation trace")?;
-                trace.check_request(workspace.revision, args)?;
+                trace.check_request(workspace, args)?;
                 let index = args["index"].as_u64().ok_or("Missing sample index")? as usize;
                 let radix = args["radix"].as_u64().ok_or("Missing radix")? as u32;
                 if index >= trace.samples.len() || ![10, 16].contains(&radix) {
@@ -210,7 +210,7 @@ impl Session {
             }
             "simulation.set_fanin_mode" => {
                 let trace = self.trace.as_mut().ok_or("No simulation trace")?;
-                trace.check_cursor(workspace.revision, args)?;
+                trace.check_cursor(workspace, args)?;
                 let mode = serde_json::from_value(args["mode"].clone())
                     .map_err(|_| "Unknown fan-in mode")?;
                 trace.refresh_highlight(trace.radix, mode)?;
@@ -219,14 +219,14 @@ impl Session {
             }
             "simulation.fanin" => {
                 let trace = self.trace.as_ref().ok_or("No simulation trace")?;
-                trace.check_request(workspace.revision, args)?;
+                trace.check_request(workspace, args)?;
                 return trace
                     .fanin(trace_point(args)?, trace.radix, trace.fanin_mode)
                     .map(|(rows, _)| json!({"rows":rows}));
             }
             "simulation.highlight_fanin" => {
                 let trace = self.trace.as_mut().ok_or("No simulation trace")?;
-                trace.check_cursor(workspace.revision, args)?;
+                trace.check_cursor(workspace, args)?;
                 trace.highlight = if args.get("node") == Some(&Value::Null) {
                     None
                 } else {
@@ -242,7 +242,7 @@ impl Session {
             }
             "simulation.vcd" => {
                 let trace = self.trace.as_ref().ok_or("No simulation trace")?;
-                trace.check_request(workspace.revision, args)?;
+                trace.check_request(workspace, args)?;
                 let source = trace.external_vcd.clone().unwrap_or_else(|| trace.vcd());
                 if source.len() > 12 * 1024 * 1024 {
                     return Err("VCD exceeds 12 MiB; use fewer cycles".into());
@@ -267,7 +267,7 @@ impl Session {
         let session = self.trace.as_ref().map(|trace| {
             json!({"id":trace.id,"revision":trace.revision,"cycles":trace.cycles,"samples":trace.samples,"selected":trace.selected,"radix":trace.radix,"fanin_mode":trace.fanin_mode,"checks":trace.checks,"external":trace.external,"testbench_version":trace.testbench_version,
                 "signals": trace.document.nodes.iter().filter(|n| matches!(n.kind, Kind::Input | Kind::Output | Kind::Register)).map(|n| json!({"id":n.id,"name":n.name,"kind":n.kind,"width":n.width,"signed":n.signed})).collect::<Vec<_>>(),
-                "annotation": if trace.revision == workspace.revision { trace.annotation(self.version, workspace.testbench.version) } else { Value::Null }})
+                "annotation": trace.is_current(workspace.revision, workspace.testbench.version).then(|| trace.annotation(self.version))})
         });
         // Keep the existing GUI/MCP evaluation response fields compatible.
         let trace = self.trace.as_ref();
@@ -284,8 +284,8 @@ fn trace_point(args: &Value) -> Result<TracePoint, String> {
 }
 
 impl Trace {
-    fn check_cursor(&self, revision: u64, args: &Value) -> Result<(), String> {
-        self.check_request(revision, args)?;
+    fn check_cursor(&self, workspace: &Workspace, args: &Value) -> Result<(), String> {
+        self.check_request(workspace, args)?;
         if args["cursor_index"].as_u64() != Some(self.selected as u64) {
             return Err("Simulation cursor changed".into());
         }
@@ -447,12 +447,12 @@ impl Trace {
         Ok((rows, Highlight { point, scopes }))
     }
 
-    fn annotation(&self, version: u64, stimulus_version: u64) -> Value {
+    fn annotation(&self, version: u64) -> Value {
         let mut annotation = self.root_sample(false);
         annotation["revision"] = json!(self.revision);
         annotation["version"] = json!(version);
         annotation["highlight"] = json!(self.highlight);
-        if !self.origins.instances.is_empty() && self.matches_stimulus(stimulus_version) {
+        if !self.origins.instances.is_empty() {
             annotation["module_ports"] = self.root_module_ports();
             annotation["module_scopes"] = self.module_scopes();
         }
@@ -468,6 +468,10 @@ impl Trace {
         } else {
             node.decimal(bits)
         }
+    }
+
+    fn is_current(&self, revision: u64, stimulus_version: u64) -> bool {
+        self.revision == revision && self.matches_stimulus(stimulus_version)
     }
 
     fn matches_stimulus(&self, version: u64) -> bool {
@@ -606,9 +610,13 @@ impl Trace {
         json!({"values":values,"register_d":register_d,"register_ports":register_ports,"register_scopes":register_scopes})
     }
 
-    fn check_request(&self, revision: u64, args: &Value) -> Result<(), String> {
+    fn check_request(&self, workspace: &Workspace, args: &Value) -> Result<(), String> {
+        let revision = workspace.revision;
         if args["expected_revision"].as_u64() != Some(revision) || self.revision != revision {
             return Err("Revision conflict; rerun simulation".into());
+        }
+        if !self.matches_stimulus(workspace.testbench.version) {
+            return Err("Stimulus table changed; rerun simulation".into());
         }
         if args["trace_id"].as_str() != Some(&self.id) {
             return Err("Simulation trace replaced".into());
@@ -1150,6 +1158,70 @@ mod tests {
         assert_eq!(
             result["session"]["annotation"]["values"]["signed_bits"],
             "-9223372036854775808"
+        );
+    }
+
+    #[test]
+    fn changing_stimuli_invalidates_trace_actions_until_rerun() {
+        let mut ws = accumulator();
+        let mut session = Session::default();
+        Arc::make_mut(&mut ws.testbench).rows = design_core::testbench::Testbench::import_csv(
+            &ws.document,
+            "reset,in.inc,expect.result\n1,1,0\n0,1,1\n",
+        )
+        .unwrap();
+        let run_table = |session: &mut Session, ws: &Workspace| {
+            session
+                .execute(
+                    ws,
+                    "simulation.testbench",
+                    &json!({"expected_revision":0,"expected_version":ws.testbench.version}),
+                )
+                .unwrap()
+        };
+        let first = run_table(&mut session, &ws);
+        let args = json!({"expected_revision":0,"trace_id":first["session"]["id"],
+            "cursor_index":1,"index":1,"node":"result","radix":16,"mode":"selected"});
+        session
+            .execute(&ws, "simulation.highlight_fanin", &args)
+            .unwrap();
+        ws.dispatch(
+            "testbench.import_csv",
+            json!({"expected_revision":0,"expected_version":0,
+                   "source":"reset,in.inc,expect.result\n1,1,0\n0,3,3\n"}),
+            "gui",
+        )
+        .unwrap();
+        let stale = session
+            .execute(&ws, "simulation.state", &json!({}))
+            .unwrap();
+        assert_eq!(stale["session"]["samples"], first["session"]["samples"]);
+        assert!(stale["session"]["annotation"].is_null());
+        assert_eq!(
+            session.native_annotation(0, ws.testbench.version)["values"],
+            json!({})
+        );
+        for method in [
+            "simulation.select",
+            "simulation.fanin",
+            "simulation.highlight_fanin",
+            "simulation.set_fanin_mode",
+            "simulation.vcd",
+        ] {
+            let err = session.execute(&ws, method, &args).unwrap_err();
+            assert!(err.contains("Stimulus table changed"), "{method}: {err}");
+        }
+        let fresh = run_table(&mut session, &ws);
+        assert_eq!(fresh["session"]["annotation"]["values"]["result"], "3");
+        assert_eq!(fresh["session"]["checks"]["passed"], 2);
+        let manual = run(&mut session, &ws);
+        Arc::make_mut(&mut ws.testbench).version += 1;
+        let state = session
+            .execute(&ws, "simulation.state", &json!({}))
+            .unwrap();
+        assert_eq!(
+            state["session"]["annotation"],
+            manual["session"]["annotation"]
         );
     }
 

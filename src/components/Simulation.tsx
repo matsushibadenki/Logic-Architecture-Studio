@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { action, native, nativeAction } from "../store";
 import {
+  currentAnnotation,
   simulate,
   useSimulation,
   formatValue,
@@ -36,7 +37,7 @@ export function Simulation({
   const t = translation(snapshot.locale);
   const rerunJob = useEdaJob();
   const trace = useSimulation();
-  const current = trace?.revision === snapshot.revision;
+  const current = !!currentAnnotation(trace, snapshot);
   const [inputMode, setInputMode] = useState<"manual" | "stimuli">("stimuli");
   const [values, setValues] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<"table" | "wave">("table");
@@ -186,11 +187,9 @@ export function Simulation({
       <EdaJobStatus state={rerunJob} locale={snapshot.locale} />
       {trace && (
         <>
-          {(!current ||
-            (trace.testbench_version != null &&
-              trace.testbench_version !== snapshot.testbench?.version)) && (
+          {!current && (
             <div className="stale-banner" role="status">
-              <strong>{t(!current ? "staleResults" : "stimuliChanged")}</strong>
+              <strong>{t(trace.revision !== snapshot.revision ? "staleResults" : "stimuliChanged")}</strong>
               <button
                 disabled={busy || rerunJob.busy}
                 onClick={() => void rerun()}

@@ -18,7 +18,7 @@ import {
   type Snapshot,
 } from "../types";
 import {
-  currentModuleAnnotation,
+  currentAnnotation,
   portSample,
   useSimulation,
 } from "../simulation";
@@ -45,7 +45,7 @@ export function Inspector({
     node?.kind === "register" ||
     (scoped && (node?.kind === "input" || node?.kind === "output"));
   const trace = useSimulation(scope !== undefined && hasPortValues);
-  const annotation = currentModuleAnnotation(trace, snapshot);
+  const annotation = currentAnnotation(trace, snapshot);
   if (!node)
     return (
       <div className="empty">

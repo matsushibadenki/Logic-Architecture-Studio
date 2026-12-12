@@ -36,7 +36,7 @@ import {
 } from "../nodeAppearance";
 import { Hint, IconButton } from "./ui";
 import {
-  currentModuleAnnotation,
+  currentAnnotation,
   portSample,
   useSimulation,
 } from "../simulation";
@@ -56,7 +56,7 @@ export function CircuitCanvas({
   openModule?: (definition: string, instance: string) => void;
 }) {
   const trace = useSimulation();
-  const sample = trace?.revision === snapshot.revision ? trace.annotation : null;
+  const sample = currentAnnotation(trace, snapshot);
   const highlight = sample?.highlight;
   const [instance, setInstance] = useState("");
   const scopes = useMemo(
@@ -67,12 +67,11 @@ export function CircuitCanvas({
     [highlight, definition],
   );
   const path = definition ? (instancePath ?? instance) : "";
-  const moduleAnnotation = currentModuleAnnotation(trace, snapshot);
   const moduleScope = definition
     ? (instancePath ?? (instance || undefined))
     : "";
   const portValue = (node: Node, port: string, output: boolean) =>
-    portSample(moduleAnnotation, moduleScope, node, port, output);
+    portSample(sample, moduleScope, node, port, output);
   const marks = highlight?.scopes[path];
   const scope = marks?.definition === (definition ?? null) ? marks : undefined;
   const tracedEdges = useMemo(() => new Set(scope?.edges), [scope]);
@@ -368,7 +367,7 @@ export function CircuitCanvas({
             ))}
           </select>
         )}
-        {trace && moduleScope && moduleAnnotation?.module_scopes?.[moduleScope] && (
+        {trace && moduleScope && sample?.module_scopes?.[moduleScope] && (
           <span className="canvas-sample-position">
             {t("modelCycle")} {trace.selected + 1} · {trace.radix === 16 ? "HEX" : "DEC"}
           </span>

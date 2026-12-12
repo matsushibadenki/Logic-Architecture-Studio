@@ -6,13 +6,13 @@ A working Tauri 2 / Rust EDA foundation with a shared command service for the GU
 
 Run `npm ci`, then `npm run desktop`. For browser development, run `npm run core` and `npm run dev` in separate terminals. Use `LAS_WORKSPACE` to select the directory. macOS is the current development target; IPC uses Unix sockets.
 
-Implemented: 1–64-bit combinational circuit editing, atomic patches, revision checks, persistent Undo/Redo, Verilog generation, signal evaluation, 320-vector independent ALU tests, isolated candidate comparisons, docking/floating panel code, and UNGE-based rich nodes/native GPU rendering. The desktop main editor uses Rust-owned native GPU rendering and gestures, with dockable/floating WebView panels; browser development retains SVG. Large frame buffers never cross the JavaScript bridge.
+Implemented: 1–64-bit signed and unsigned combinational and sequential circuits, nested parameterized modules, reviewed edits to LAS-generated Verilog, atomic patches, revision checks, persistent Undo/Redo, Verilog generation, signal evaluation, 320-vector independent ALU tests, isolated candidate comparisons, docking/floating panel code, and UNGE-based rich nodes/native GPU rendering. The desktop main editor uses Rust-owned native GPU rendering and gestures, with dockable/floating WebView panels; browser development retains SVG. Large frame buffers never cross the JavaScript bridge.
 
 The default ALU contract is `op=0: ADD`, `1: AND`, `2/3: XOR`. The built-in experiment intentionally mutates ADD→SUB and XOR→OR to demonstrate rejection of incorrect candidates. This is behavioral testing, not formal verification or measured architecture optimization.
 
-Yosys is detected and invoked only when installed. No cell area, delay or power figures are invented. Internal LLM orchestration, MCP client, OpenROAD and fabrication flows are unfinished.
+Yosys synthesis exposes netlist connections and logic depth. Cell area, timing and power analysis, OpenROAD integration and FPGA programming are planned. Design AI uses an internal MCP client to compare proposals within a request and time budget. External clients can use stdio or authenticated local Streamable HTTP.
 
-See [roadmap](../ROADMAP.md), [architecture](ARCHITECTURE.md), [MCP setup](MCP.md), and [UNGE attribution](../THIRD_PARTY_NOTICES.md). Run `npm run build`, `cargo test --workspace --locked`, and `cargo clippy --workspace --all-targets --locked -- -D warnings`. GPU and socket integration tests are explicitly marked ignored and can be selected with `-- --ignored`.
+See [roadmap](../ROADMAP.md), [architecture](ARCHITECTURE.md), [MCP setup](MCP.md), and [UNGE attribution](../THIRD_PARTY_NOTICES.md). Run `npm run check` for the web build, Rust formatting, workspace tests, WebView replay of Rust deltas and Clippy. GPU and socket integration tests are explicitly marked ignored and can be selected with `-- --ignored`.
 
 Native and WebView sync transfer changed entities. Position commits append/fsync `.logic/workspace.wal`, periodically compacting into `.logic/workspace.json`. Restart replays moves and Undo/Redo; filesystem backups need both files. Use application export for the current circuit. See [2,000-node live measurements](NATIVE-PERFORMANCE.md).
 
@@ -28,7 +28,7 @@ Generated RTL can be tested in Icarus or Verilator against Rust and an independe
 
 ## Sample cursor and VCD
 
-Select a table row or waveform cursor to annotate all native canvas nodes and wires. Decimal/hex display and post-edge register Q/settled D share a Rust-owned cursor across docked and floating panels. The VCD export contains all node samples; it uses synthetic 1 ns intervals and unsigned two-state semantics, not timing simulation or X/Z. Out-of-range inputs and width-mismatched connections are rejected; arithmetic wrap is explicit in the inspector. See [semantics and validation](RTL-VERIFICATION.md#sample-cursor-and-vcd).
+Select a table row or waveform cursor to annotate all native canvas nodes and wires. Decimal/hex display and post-edge register Q/settled D share a Rust-owned cursor across docked and floating panels. Saving a changed stimulus table clears canvas annotations for the previous run. Rerun to select samples, trace fan-in or export VCD. Rust uses signed and unsigned two-state values and synthetic 1 ns samples. External simulators preserve their own VCD event timing. Out-of-range inputs and width-mismatched connections are rejected; arithmetic wrap is explicit in the inspector. See [semantics and validation](RTL-VERIFICATION.md#sample-cursor-and-vcd).
 
 Use Shift/⌘/Ctrl-click to add/remove nodes from the selection, or left-drag empty canvas space to box-select (up to 512 nodes). Drag a selected node to move the group; one Undo restores the entire move. Right/middle-drag pans the canvas. Port labels use 24 world units, twice the previous native size.
 
@@ -36,7 +36,7 @@ Nodes move freely by default. Hold Option/Alt when starting the drag to snap the
 
 ## Preferences
 
-Open the separate Preferences window with the toolbar gear. The Appearance tab on the left contains language (English, Japanese, Simplified Chinese) and colors for each of the ten node kinds. Choose a color or enter `#RRGGBB`, then Apply. Individual/all-color reset and Discard changes are available.
+Open the separate Preferences window with the toolbar gear. The Appearance tab on the left contains language (English, Japanese, Simplified Chinese) and colors for each node kind. Choose a color or enter `#RRGGBB`, then Apply. Individual/all-color reset and Discard changes are available.
 
 Preferences are saved in the current workspace and restored on restart. Colors update nodes, ports, outgoing wires, overview symbols, library and inspector without changing the circuit revision or Undo history.
 

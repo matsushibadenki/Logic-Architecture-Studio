@@ -1195,6 +1195,14 @@ mod sequential_tests {
         let (nested, outer) = first
             .group_module(&[inner, "delay".into()], "Pipeline")
             .unwrap();
+        let mut missing_reset = tb.clone();
+        missing_reset.rows[0].reset = false;
+        let error = missing_reset.run(&nested).unwrap_err();
+        assert!(error.contains("Cycle 1 must assert the shared reset"));
+        assert_eq!(
+            testbench::Testbench::validate_rows(&nested, &missing_reset.rows).unwrap_err(),
+            error
+        );
         let (_, actual, checks) = tb.run(&nested).unwrap();
         assert_eq!(checks.passed, checks.total);
         assert_eq!(

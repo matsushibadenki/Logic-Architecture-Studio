@@ -29,17 +29,20 @@ npm run dev
 
 ## 現在使える機能
 
-- Input / Output / Add / Sub / AND / OR / XOR / NOT / 3入力Mux、1〜64 bit。
+- 1〜64 bitの符号付き／符号なし信号、論理・算術演算、3入力Mux、定数、スライス、連結、ゼロ／符号拡張。
 - ノード追加・移動・選択・削除、出力→入力接続、接続解除、属性編集、自動整列、拡大縮小。
-- 役割別ヘッダー、ポートリング、Bezier配線、選択リング、接続先候補表示。表示とポートの当たり判定は同じ座標を使用。
+- 回路図記号、直交配線、分岐点、役割別ヘッダー、接続先候補表示。表示とポートの当たり判定は同じ座標を使用。
 - 接続のビット幅、多重ドライバー、ID、組合せループの検査。途中の未接続状態は編集可能。
 - 原子的パッチ、リビジョン競合検出、Undo/Redo、ディスク保存失敗時のロールバック。
 - 検証可能な回路からVerilog-2005生成・保存。64 bitの入出力値は文字列で授受。
 - ALU仕様の320ベクトル検証、任意テストベクトル、単発信号評価。
+- Dフリップフロップ、配線可能なCLK・RST・非同期PR／CLR・反転出力、刺激表と波形、VCD出力。
+- 共有モジュールのネスト編集とインスタンスごとのビット幅指定。生成Verilogの演算子・接続・内部名の変更を差分確認して取り込み、Undoで戻せます。
 - 最大8候補の分岐・同一条件での検証・比較・採用。内蔵比較例は回帰検出用の意図的な変異です。
 - パネルのドラッグ／メニューによる左右・下へのドッキング。Tauriでは独立ウインドウへの分離。
 - 英語・日本語・简体中文のUI。
-- stdio MCPのTools / Resource / Prompt。読み取り専用が既定。
+- MCPはstdioと認証付きローカルStreamable HTTPに対応。HTTP接続の公開範囲と書き込み承認はアプリで管理します。[MCP接続](docs/MCP.md)
+- 内部MCPクライアントを使い、回数と時間を制限して設計案を探索します。保存した刺激表で候補を比較し、差分を確認して適用できます。[設計AI](docs/MODELS.md)
 - Yosys検出・固定引数による合成アダプター。未導入なら実行不可と表示。
 - 組み合わせALUの形式検証。結果パネルのYosys行、またはMCPの `verify.formal` から実行できます。
 - Icarus／Verilatorによる生成RTLの実行とRust／期待値との照合。結果パネルの「ツール」から実行でき、MCPでは `verify.rtl` を利用できます。詳細は [RTL検証](docs/RTL-VERIFICATION.md)。
@@ -74,24 +77,24 @@ npm run dev
 ## 検証とビルド
 
 ```sh
-npm run build
-cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+npm run check
+cargo test -p studio-service --test http_transport -- --ignored
 cargo test -p studio-service --test interop -- --ignored
 cargo test -p studio-renderer --test gpu -- --ignored
 npm run bundle -- --debug --bundles app
 ```
 
+標準の `npm run check` にはWebビルド、Rustの書式検査、ワークスペース全体の通常テスト、Rustが生成した差分のWebView再生テスト、Clippyが含まれます。
+
 GPUテストは実GPUとCJKフォント、IPCテストはUnixソケットの使用許可が必要です。GPUテストだけが検証用ピクセルを読み戻します。通常描画では画像readbackをしません。
 
 ## 境界
 
-デスクトップ版はメインウインドウの左側をUNGEのネイティブGPU編集領域、右側をWebView操作パネルにしています。選択・ドラッグ移動・ポート間ドラッグ接続・背景の右ドラッグによるパン・ホイールズームはRust側で処理します。確定した変更は共有設計サービスのリビジョン検査を通ります。ブラウザー版はSVG編集経路を維持します。巨大ネットリスト向けの性能保証はありません。
+デスクトップ版では、UNGEのネイティブGPUキャンバスの左右・下にWebViewパネルを配置できます。選択・ドラッグ移動・ポート間ドラッグ接続・背景の右ドラッグによるパン・ホイールズームはRust側で処理します。確定した変更は共有設計サービスのリビジョン検査を通ります。ブラウザー版はSVG編集経路を維持します。巨大ネットリスト向けの性能保証はありません。
 
-内蔵LLM、MCPクライアント、自律探索エージェント、OpenROAD、PDK、実機書込みは未実装です。Yosysアダプターはプロセス実行時間と生成スクリプトを制限しますが、OSレベルのサンドボックスではありません。標準セル面積・タイミング評価は行いません。
+設計AIはOpenAI・Gemini・互換ローカルサーバーに接続します。アプリ内でのモデル読み込みは計画段階です。Verilogの再取り込みは本アプリが生成したRTLへの対応範囲内の編集に限ります。
 
-現在のドキュメントは単一モジュールの組合せDAGです。FF・クロック・階層・HDL再インポート・波形トレース・複数プロジェクトGUI・差分ベース大容量履歴は今後の実装です。製造用EDAフローの完成版ではありません。
+Yosys合成後はネットリストで接続と論理段数を確認できます。標準セル面積、実遅延、消費電力の評価、PDK・OpenROAD連携、FPGAへの書き込みは今後の課題です。macOSでは環境設定から外部EDAツールをLinuxゲストに切り替え、cgroup v2でジョブ全体の資源使用量を制限できます。
 
 [UNGEのライセンスと出典](THIRD_PARTY_NOTICES.md)を参照してください。`.gitignore` はビルド成果物、ローカル状態、ソケット、EDA波形、秘密情報、テスト出力を除外し、アプリのロックファイルは追跡対象としています。
 
@@ -139,9 +142,11 @@ Workspace・Undo/Redo・候補回路は共有スナップショットで保持�
 
 ## サイクル表示とVCD
 
-信号評価の表・波形からサイクルを選ぶと、ネイティブキャンバスの全ノードと配線に値が反映されます。10進/16進を切り替えられ、レジスタはエッジ後のQとその時点のDを表示します。結果はRustサービスで共有し、フローティングや再ドッキングでも同じ選択を維持します。
+信号評価の表・波形からサイクルを選ぶと、ネイティブキャンバスの全ノードと配線に値が反映されます。10進/16進を切り替えられ、レジスタは各サンプルで信号が安定した時点のQ・Q̅・Dを表示します。結果はRustサービスで共有し、フローティングや再ドッキングでも同じ選択を維持します。
 
-VCDは全ノードのサンプル値を出力します。現在は符号付き／符号なしの2値で、1サンプル=仮の1 nsです。範囲外入力と幅違い接続を拒否し、演算結果の指定幅での折り返しをインスペクターに明示します。X/Zやタイミング解析には未対応です。[仕様と検証記録](docs/RTL-VERIFICATION.md#sample-cursor-and-vcd)。
+刺激表を保存し直すと、以前の表から得た値が回路図から消えます。古い結果は参照用に残り、「再実行」でサイクル選択・原因追跡・VCD出力が再び使えます。
+
+RustのVCDは全ノードのサンプル値を出力します。現在は符号付き／符号なしの2値で、1サンプル=仮の1 nsです。範囲外入力と幅違い接続を拒否し、演算結果の指定幅での折り返しをインスペクターに明示します。X/Zやタイミング解析には未対応です。[仕様と検証記録](docs/RTL-VERIFICATION.md#sample-cursor-and-vcd)。
 
 ## 定数・スライス・連結
 
@@ -178,7 +183,7 @@ VCDは全ノードのサンプル値を出力します。現在は符号付き�
 
 ## 刺激表と期待値
 
-「結果 → 信号評価 → 入力表」で最大256サイクルの入力・リセット・出力期待値を保存できます。空欄の期待値は省略されます。順序回路は最初のサイクルをリセットにしてください。CSVの列は `cycle,reset,in.<入力名>,expect.<出力名>` です。回路の型変更後は入力表も新しい範囲で再検証します。
+「結果 → 信号評価 → 入力表」で最大256サイクルの入力・リセット・出力期待値を保存できます。空欄の期待値は省略されます。ネストしたモジュールも含め、RST・PR・CLRがすべて未接続のレジスタがある場合は、最初の行で共通リセットをオンにしてください。CSVの列は `cycle,reset,in.<入力名>,expect.<出力名>` です。回路の型変更後は入力表も新しい範囲で再検証します。
 
 既存の[ビット操作サンプル](examples/bit-nodes.json)と[拡張サンプル](examples/extension-nodes.json)は符号なしとして保持しています。符号付きで使う場合はインスペクターの信号型を変更してください。
 
@@ -187,15 +192,15 @@ VCDは全ノードのサンプル値を出力します。現在は符号付き�
 
 「結果 → 信号評価 → 入力表」のシミュレーターから **Rust / Icarus Verilog / Verilator** を選び、保存後に実行します。負の10進入力・期待値、レジスタ、共通クロックの同期リセットに対応しています。全ノードの実測値をRustと比較し、出力の期待値チェックは別に表示します。不一致の行をクリックすると該当サイクルを表示します。表・波形・キャンバスには選択したシミュレーターの実測値を反映します。
 
-外部実行後のVCD出力は、そのシミュレーターが生成したファイルを保存します。入力・リセットは10 ns間隔、クロック立ち上がりは+5 ns、値の比較は+6 nsです。VCDには比較点以外のクロック・リセット・信号変化も含まれます。これはRTLのイベントシミュレーションで、物理的な遅延解析ではありません。初回リセットは必須で、比較点でX/Zが出た実行は拒否します。
+外部実行後のVCD出力は、そのシミュレーターが生成したファイルを保存します。入力・リセットは10 ns間隔、共通クロックの立ち上がりは+5 ns、値の比較は+6 nsです。VCDには比較点以外のクロック・リセット・信号変化も含まれます。これはRTLのイベントシミュレーションで、物理的な遅延解析ではありません。初回の比較までに、各レジスタを非同期端子またはクロック立ち上がり時の同期リセットで初期化してください。比較点でX/Zが出た実行は拒否します。
 
-Icarus（iverilog/vvp）またはVerilatorをインストールしてください。VerilatorにはC++ビルド環境も必要です。実行は30秒、ログ4 MiB、VCD12 MiB、最大131,072ノードサンプルに制限し、生成RTLだけを実行します。実行中に回路・刺激表・共有シミュレーションが変わると結果を採用しません。ログ・生成コード・VCD・比較結果は `.logic/runs/stimuli-*` に保存されます。
+Icarus（iverilog/vvp）またはVerilatorをインストールしてください。VerilatorにはC++ビルド環境も必要です。コンパイルと実行の合計上限はIcarusが30秒、Verilatorが240秒です。ログ4 MiB、VCD12 MiB、最大131,072ノードサンプルに制限し、生成RTLだけを実行します。実行中に回路・刺激表・共有シミュレーションが変わると結果を採用しません。ログ・生成コード・VCD・比較結果は `.logic/runs/stimuli-*` に保存されます。
 
 [符号付きパイプライン](examples/signed-pipeline.json)と[リセット再投入を含む刺激表](examples/signed-pipeline-stimuli.csv)で確認できます。
 
-**English:** Select Rust, Icarus Verilog or Verilator in the saved stimulus table. Signed inputs/expectations, registers and synchronous reset are supported. Actual RTL samples are compared against every Rust node and the specified output expectations. Tables, waveforms and canvas use RTL observations; VCD export preserves the simulator’s event trace. Inputs repeat every 10 ns, clock rises at +5 ns, comparison occurs at +6 ns. This is not physical timing analysis. X/Z at comparison points and stale runs are rejected.
+**English:** Select Rust, Icarus Verilog or Verilator in the saved stimulus table. Signed inputs/expectations, registers and synchronous reset are supported. Actual RTL samples are compared against every Rust node and the specified output expectations. Tables, waveforms and canvas use RTL observations; VCD export preserves the simulator’s event trace. Inputs repeat every 10 ns, the shared clock rises at +5 ns, comparison occurs at +6 ns. This is not physical timing analysis. X/Z at comparison points and stale runs are rejected.
 
-**简体中文：** 在已保存的激励表中选择Rust、Icarus Verilog或Verilator。支持负十进制输入/期望值、寄存器和同步复位。RTL实测值与所有Rust节点和输出期望值分别比较，表格、波形和画布使用RTL实测值。VCD保留仿真器的事件轨迹。输入间隔10 ns，上升沿+5 ns，比较点+6 ns。这不是物理时序分析；拒绝比较点的X/Z以及运行期间已过时的结果。
+**简体中文：** 在已保存的激励表中选择Rust、Icarus Verilog或Verilator。支持负十进制输入/期望值、寄存器和同步复位。RTL实测值与所有Rust节点和输出期望值分别比较，表格、波形和画布使用RTL实测值。VCD保留仿真器的事件轨迹。输入间隔10 ns，共用时钟上升沿+5 ns，比较点+6 ns。这不是物理时序分析；拒绝比较点的X/Z以及运行期间已过时的结果。
 
 ## 2ビットのリップルカウンタ
 

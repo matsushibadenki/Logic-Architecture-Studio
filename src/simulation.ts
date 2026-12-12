@@ -142,7 +142,7 @@ export function useSimulation(enabled = true) {
   }, [enabled]);
   return trace;
 }
-export function currentModuleAnnotation(
+export function currentAnnotation(
   trace: Simulation | null,
   snapshot: Snapshot,
 ) {
@@ -156,7 +156,7 @@ export function currentModuleAnnotation(
 }
 
 export function portSample(
-  annotation: ReturnType<typeof currentModuleAnnotation>,
+  annotation: ReturnType<typeof currentAnnotation>,
   scope: string | undefined,
   node: Node,
   port: string,

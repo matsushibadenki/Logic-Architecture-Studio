@@ -113,11 +113,19 @@ impl Testbench {
         if serde_json::to_vec(rows).map_err(|e| e.to_string())?.len() > MAX_CSV_BYTES {
             return Err("Stimulus table exceeds 256 KiB".into());
         }
+        if !rows[0].reset {
+            // Check only instantiated registers, including those inside nested definitions.
+            let needs_reset = if doc.has_modules() {
+                doc.flatten()?.requires_first_shared_reset()
+            } else {
+                doc.requires_first_shared_reset()
+            };
+            if needs_reset {
+                return Err("Cycle 1 must assert the shared reset".into());
+            }
+        }
         let inputs = signals(doc, Kind::Input);
         let outputs = signals(doc, Kind::Output);
-        if !rows[0].reset && doc.requires_first_shared_reset() {
-            return Err("Cycle 1 must assert the shared reset".into());
-        }
         for (i, row) in rows.iter().enumerate() {
             if !row.inputs.keys().eq(inputs.keys()) {
                 return Err(format!(
