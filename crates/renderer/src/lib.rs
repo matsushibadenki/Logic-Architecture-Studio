@@ -212,6 +212,8 @@ fn node_labels(n: &design_core::Node) -> NodeLabels {
                         "d" => "D",
                         "clk" => "CLK",
                         "rst" => "RST",
+                        "pr" => "P̅R̅",
+                        "clr" => "C̅L̅R̅",
                         _ => p,
                     }
                 } else {

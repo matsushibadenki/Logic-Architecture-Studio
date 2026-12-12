@@ -125,7 +125,7 @@ export function inputPortNames(kind: Kind): string[] {
   if (kind === "input" || kind === "constant" || kind === "module") return [];
   if (["slice", "zero_extend", "sign_extend"].includes(kind)) return ["a"];
   if (kind === "concat") return ["hi", "lo"];
-  if (kind === "register") return ["d", "clk", "rst"];
+  if (kind === "register") return ["d", "clk", "rst", "pr", "clr"];
   if (kind === "not" || kind === "output") return ["a"];
   if (kind === "mux") return ["d0", "d1", "d2", "sel"];
   return ["a", "b"];
@@ -143,7 +143,7 @@ export function ports(n: Node): [string, number][] {
         ? name === "hi"
           ? n.config.high_width
           : n.config.low_width
-        : name === "clk" || name === "rst"
+        : ["clk", "rst", "pr", "clr"].includes(name)
           ? 1
           : name === "sel"
             ? 2
@@ -162,7 +162,7 @@ export function outputs(n: Node): [string, number, boolean][] {
   return [["y", n.width, !!n.signed]];
 }
 export function inputRequired(n: Node, port: string): boolean {
-  return n.kind !== "register" || (port !== "clk" && port !== "rst");
+  return n.kind !== "register" || !["clk", "rst", "pr", "clr"].includes(port);
 }
 export function portName(n: Node, port: string): string {
   if (n.kind !== "register") return port;
@@ -170,6 +170,8 @@ export function portName(n: Node, port: string): string {
     d: "D",
     clk: "CLK",
     rst: "RST",
+    pr: "P̅R̅",
+    clr: "C̅L̅R̅",
     y: "Q",
     qn: "Q̅",
   };

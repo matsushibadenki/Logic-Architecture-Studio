@@ -214,7 +214,7 @@ impl Kind {
             Self::Input | Self::Constant | Self::Module => &[],
             Self::Slice | Self::ZeroExtend | Self::SignExtend => &["a"],
             Self::Concat => &["hi", "lo"],
-            Self::Register => &["d", "clk", "rst"],
+            Self::Register => &["d", "clk", "rst", "pr", "clr"],
             Self::Output | Self::Not => &["a"],
             Self::Mux => &["d0", "d1", "d2", "sel"],
             _ => &["a", "b"],
@@ -231,6 +231,10 @@ fn height_for_rows(rows: usize) -> f32 {
 }
 /// Default height for a primitive without an instance-specific interface.
 pub fn node_height(kind: &Kind) -> f32 {
+    if *kind == Kind::Register {
+        // Keep the footprint of saved register placements when exposing optional pins.
+        return NODE_WIDTH;
+    }
     height_for_rows(kind.input_names().len())
 }
 fn is_false(value: &bool) -> bool {
@@ -279,7 +283,7 @@ impl Node {
         }
     }
     pub fn input_required(&self, port: &str) -> bool {
-        !(self.kind == Kind::Register && matches!(port, "clk" | "rst"))
+        !(self.kind == Kind::Register && matches!(port, "clk" | "rst" | "pr" | "clr"))
     }
     pub fn parse_value(&self, text: &str) -> Result<u64, String> {
         parse_typed_value(text, self.width, self.signed)
@@ -312,7 +316,7 @@ impl Node {
                         (NodeConfig::Concat { high_width, .. }, "hi") => *high_width,
                         (NodeConfig::Concat { low_width, .. }, "lo") => *low_width,
                         (_, "sel") => 2,
-                        (_, "clk" | "rst") => 1,
+                        (_, "clk" | "rst" | "pr" | "clr") => 1,
                         _ => self.width,
                     },
                 )
@@ -329,10 +333,13 @@ pub(crate) fn named_module_output(name: &str, port: &str) -> String {
     format!("las_out_{}_{}_{}", name.len(), name, port)
 }
 
-pub(crate) fn shared_control(port: &str) -> Option<&'static str> {
+const INACTIVE_ASYNC_CONTROL: &str = "1'b1";
+
+pub(crate) fn register_control_default(port: &str) -> Option<&'static str> {
     match port {
         "clk" => Some("las_clk"),
         "rst" => Some("las_reset"),
+        "pr" | "clr" => Some(INACTIVE_ASYNC_CONTROL),
         _ => None,
     }
 }
@@ -800,7 +807,9 @@ impl Document {
             }
             let get = |port: &str| match drivers.get(&(id.as_str(), port)) {
                 Some(edge) => source_signal(edge),
-                None => shared_control(port).expect("validated input").to_owned(),
+                None => register_control_default(port)
+                    .expect("validated input")
+                    .to_owned(),
             };
             let instance_clocked = matches!(&n.config, NodeConfig::Module { definition, width_override, .. } if clocked[&rtl_definition_name(definition, *width_override)]);
             rtl += &Self::rtl_statement(n, &n.kind, &signal(&id), instance_clocked, get)?;
@@ -840,14 +849,32 @@ impl Document {
             ));
         }
         if *kind == Kind::Register {
-            return Ok(format!(
-                "  always @(posedge {}) {} <= {} ? {}'d0 : {};\n",
-                get("clk"),
-                net,
-                get("rst"),
-                n.width,
-                get("d")
-            ));
+            let clk = get("clk");
+            let clr = get("clr");
+            let pr = get("pr");
+            let clear_wired = clr != INACTIVE_ASYNC_CONTROL;
+            let preset_wired = pr != INACTIVE_ASYNC_CONTROL;
+            let zero = format!("{}'d0", n.width);
+            let mut statement = format!("{net} <= {} ? {zero} : {};", get("rst"), get("d"));
+            let mut events = format!("posedge {clk}");
+            if preset_wired {
+                events += &format!(" or negedge {pr}");
+                statement = format!(
+                    "if (!{pr}) {net} <= {}'h{:X}; else {statement}",
+                    n.width,
+                    mask(n.width)
+                );
+            }
+            if clear_wired {
+                events += &format!(" or negedge {clr}");
+                let cleared = if preset_wired {
+                    format!("(!{pr} ? {}'bx : {zero})", n.width)
+                } else {
+                    zero
+                };
+                statement = format!("if (!{clr}) {net} <= {cleared}; else {statement}");
+            }
+            return Ok(format!("  always @({events}) {statement}\n"));
         }
         let expr = match kind {
             Kind::Constant => match &n.config {

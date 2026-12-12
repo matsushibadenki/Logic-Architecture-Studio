@@ -19,13 +19,30 @@ pub(crate) struct EvaluationPlan<'a> {
 }
 
 struct Register<'a> {
-    id: &'a str,
+    node: &'a Node,
     data: &'a Edge,
     clock: Option<&'a Edge>,
     reset: Option<&'a Edge>,
+    preset: Option<&'a Edge>,
+    clear: Option<&'a Edge>,
 }
 
 impl Register<'_> {
+    fn forced_value(
+        &self,
+        document: &Document,
+        values: &BTreeMap<String, u64>,
+    ) -> Result<Option<u64>, String> {
+        let asserted =
+            |edge: Option<&Edge>| edge.is_some_and(|edge| document.edge_value(edge, values) == 0);
+        match (asserted(self.preset), asserted(self.clear)) {
+            (true, true) => Err(format!("{}: PR and CLR cannot both be low", self.node.name)),
+            (true, false) => Ok(Some(mask(self.node.width))),
+            (false, true) => Ok(Some(0)),
+            (false, false) => Ok(None),
+        }
+    }
+
     fn capture(
         &self,
         plan: &EvaluationPlan<'_>,
@@ -163,17 +180,19 @@ impl<'a> EvaluationPlan<'a> {
             .map(|node| {
                 let id = node.id.as_str();
                 Register {
-                    id,
+                    node,
                     data: self.drivers[&(id, "d")],
                     clock: self.drivers.get(&(id, "clk")).copied(),
                     reset: self.drivers.get(&(id, "rst")).copied(),
+                    preset: self.drivers.get(&(id, "pr")).copied(),
+                    clear: self.drivers.get(&(id, "clr")).copied(),
                 }
             })
             .collect()
     }
 
-    // Settle one wave of simultaneous captures before checking derived clocks again.
-    fn settle_clocks(
+    // Settle simultaneous captures and asynchronous overrides before checking derived events again.
+    fn settle_registers(
         &self,
         regs: &[Register<'_>],
         levels: &mut [bool],
@@ -185,21 +204,25 @@ impl<'a> EvaluationPlan<'a> {
         for wave in 0..=64 {
             let mut changed = false;
             for (reg, level) in regs.iter().zip(levels.iter_mut()) {
-                let Some(clock) = reg.clock else { continue };
-                let high = self.document.edge_value(clock, &values) != 0;
-                if high && !*level {
-                    let next = reg.capture(self, &values, reset);
-                    let state = states.get_mut(reg.id).expect("register state");
+                let high = reg
+                    .clock
+                    .is_some_and(|clock| self.document.edge_value(clock, &values) != 0);
+                let rising = high && !*level;
+                *level = high;
+                let next = reg
+                    .forced_value(self.document, &values)?
+                    .or_else(|| rising.then(|| reg.capture(self, &values, reset)));
+                if let Some(next) = next {
+                    let state = states.get_mut(&reg.node.id).expect("register state");
                     changed |= *state != next;
                     *state = next;
                 }
-                *level = high;
             }
             if !changed {
                 return Ok(values);
             }
             if wave == 64 {
-                return Err("Wired clocks did not settle within 64 capture waves".into());
+                return Err("Wired register controls did not settle within 64 event waves".into());
             }
             values = self.values(inputs, states)?;
         }
@@ -287,7 +310,7 @@ impl Document {
                     .is_some_and(|(sample, clock)| self.edge_value(clock, &sample.values) != 0)
             })
             .collect::<Vec<_>>();
-        plan.settle_clocks(
+        plan.settle_registers(
             &regs,
             &mut levels,
             &mut registers,
@@ -312,36 +335,43 @@ impl Document {
         if regs.is_empty() {
             return Err("Cycle simulation requires a register".into());
         }
-        if regs.iter().any(|reg| reg.reset.is_none()) && !cycles[0].reset {
+        if !cycles[0].reset && self.requires_first_shared_reset() {
             return Err("Cycle 1 must assert the shared reset".into());
         }
-        let mut registers = regs.iter().map(|reg| (reg.id.to_owned(), 0)).collect();
+        let mut registers = regs.iter().map(|reg| (reg.node.id.clone(), 0)).collect();
         let mut levels = vec![false; regs.len()];
         let mut samples = Vec::with_capacity(cycles.len());
-        for cycle in cycles {
+        for (index, cycle) in cycles.iter().enumerate() {
             let inputs = self.parse_signals(&cycle.inputs, Kind::Input)?;
             let initial = plan.values(&inputs, &registers)?;
-            let before = plan.settle_clocks(
-                &regs,
-                &mut levels,
-                &mut registers,
-                &inputs,
-                initial,
-                cycle.reset,
-            )?;
+            let with_cycle = |error| format!("Cycle {}: {error}", index + 1);
+            let before = plan
+                .settle_registers(
+                    &regs,
+                    &mut levels,
+                    &mut registers,
+                    &inputs,
+                    initial,
+                    cycle.reset,
+                )
+                .map_err(with_cycle)?;
             for reg in regs.iter().filter(|reg| reg.clock.is_none()) {
-                *registers.get_mut(reg.id).expect("register state") =
-                    reg.capture(&plan, &before, cycle.reset);
+                *registers.get_mut(&reg.node.id).expect("register state") = reg
+                    .forced_value(self, &before)
+                    .map_err(with_cycle)?
+                    .unwrap_or_else(|| reg.capture(&plan, &before, cycle.reset));
             }
             let after = plan.values(&inputs, &registers)?;
-            let after = plan.settle_clocks(
-                &regs,
-                &mut levels,
-                &mut registers,
-                &inputs,
-                after,
-                cycle.reset,
-            )?;
+            let after = plan
+                .settle_registers(
+                    &regs,
+                    &mut levels,
+                    &mut registers,
+                    &inputs,
+                    after,
+                    cycle.reset,
+                )
+                .map_err(with_cycle)?;
             samples.push(CycleSample {
                 reset: cycle.reset,
                 outputs: self.sample_outputs(&after),
@@ -362,6 +392,76 @@ impl Document {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn asynchronous_controls_force_the_register_at_a_steady_clock() {
+        let doc: Document = serde_json::from_value(json!({"name":"AsyncDff","nodes":[
+            {"id":"data","name":"data_in","kind":"input","width":4,"x":0,"y":0},
+            {"id":"clock","name":"clock","kind":"input","width":1,"x":0,"y":330},
+            {"id":"preset","name":"preset_n","kind":"input","width":1,"x":0,"y":660},
+            {"id":"clear","name":"clear_n","kind":"input","width":1,"x":0,"y":990},
+            {"id":"ff","name":"ff","kind":"register","width":4,"x":400,"y":340},
+            {"id":"q","name":"q_out","kind":"output","width":4,"x":900,"y":200},
+            {"id":"qn","name":"qn_out","kind":"output","width":4,"x":900,"y":520}
+        ],"edges":[
+            {"id":"dw","from":"data","to":"ff","port":"d"},
+            {"id":"cw","from":"clock","to":"ff","port":"clk"},
+            {"id":"pw","from":"preset","to":"ff","port":"pr"},
+            {"id":"rw","from":"clear","to":"ff","port":"clr"},
+            {"id":"qw","from":"ff","to":"q","port":"a"},
+            {"id":"qnw","from":"ff","source_port":"qn","to":"qn","port":"a"}
+        ]}))
+        .unwrap();
+        let inputs = [
+            (0, 1, 0, false),
+            (0, 0, 1, false),
+            (0, 1, 1, false),
+            (0, 1, 0, false),
+            (0, 1, 1, false),
+            (1, 1, 1, false),
+            (1, 0, 1, false),
+            (0, 0, 1, true),
+            (1, 0, 1, true),
+            (1, 1, 1, true),
+            (0, 1, 1, true),
+            (1, 1, 1, true),
+        ];
+        let cycles = inputs.map(
+            |(clock, preset, clear, reset): (u8, u8, u8, bool)| CycleInput {
+                reset,
+                inputs: BTreeMap::from([
+                    ("data_in".into(), "10".into()),
+                    ("clock".into(), clock.to_string()),
+                    ("preset_n".into(), preset.to_string()),
+                    ("clear_n".into(), clear.to_string()),
+                ]),
+            },
+        );
+        let expected = [0, 15, 15, 0, 0, 10, 15, 15, 15, 15, 15, 0];
+        let (nested, _) = doc.group_module(&["ff".into()], "Cell").unwrap();
+        for graph in [&doc, &nested] {
+            for (sample, q) in graph.simulate_cycles(&cycles).unwrap().iter().zip(expected) {
+                assert_eq!(sample.outputs["q_out"], q.to_string());
+                assert_eq!(sample.outputs["qn_out"], (15 - q).to_string());
+            }
+        }
+        let mut invalid = cycles;
+        invalid[1].inputs.insert("clear_n".into(), "0".into());
+        assert_eq!(
+            doc.simulate_cycles(&invalid).unwrap_err(),
+            "Cycle 2: ff: PR and CLR cannot both be low"
+        );
+        let source = doc.rtl().unwrap();
+        assert!(
+            source.contains("always @(posedge n_clock or negedge n_preset_n or negedge n_clear_n)")
+        );
+        assert!(source.contains("(!n_preset_n ? 4'bx : 4'd0)"));
+        let smaller = doc.nodes.by_id("ff").unwrap();
+        assert_eq!(
+            (smaller.inputs()[3], smaller.input_signed("clr")),
+            (("pr", 1), Some(false))
+        );
+    }
 
     #[test]
     fn wired_registers_hold_reset_and_cascade_through_the_inverted_port() {

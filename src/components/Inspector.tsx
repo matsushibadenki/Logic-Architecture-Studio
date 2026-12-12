@@ -479,7 +479,13 @@ export function Inspector({
                 ) : inputRequired(node, port) ? (
                   <span className="warning-dot" />
                 ) : (
-                  <Hint text={t("sharedRegisterControls")} />
+                  <Hint
+                    text={t(
+                      port === "pr" || port === "clr"
+                        ? "asyncRegisterControls"
+                        : "sharedRegisterControls",
+                    )}
+                  />
                 )}
                 {value !== undefined && (
                   <samp

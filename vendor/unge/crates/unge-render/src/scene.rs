@@ -1318,10 +1318,12 @@ impl SceneIndex {
                     if is_register && viewport.zoom >= 0.40 {
                         let scale = size / 100.;
                         for (text, x, y, width) in [
-                            ("D", 21., 16., 21.),
+                            ("D", 21., 11., 21.),
                             ("Q", 59., 18., 20.),
-                            ("CLK", 26., 43., 33.),
-                            ("RST", 20., 66., 35.),
+                            ("CLK", 26., 26., 33.),
+                            ("RST", 20., 41., 35.),
+                            ("P̅R̅", 20., 56., 35.),
+                            ("C̅L̅R̅", 20., 71., 35.),
                             ("Q̅", 60., 64., 20.),
                         ] {
                             scene.labels.push(TextLabel {
@@ -1525,9 +1527,19 @@ impl SceneIndex {
                         for (i, name) in names.iter().enumerate() {
                             let anchor = port_anchor(rect, i, names.len(), output)[1];
                             let center = rect.y + rect.height * 0.5;
-                            let mut y = anchor - if gate.is_some() { 34.0 } else { 15.0 };
+                            let register = labels.is_some_and(|l| l.symbol == "D/Q");
+                            let compact_input = register && !output;
+                            let mut y = anchor
+                                - if compact_input {
+                                    23.0
+                                } else if gate.is_some() {
+                                    34.0
+                                } else {
+                                    15.0
+                                };
                             if state.is_some()
                                 && gate.is_none()
+                                && !register
                                 && labels.and_then(|v| v.port_values.as_ref()).is_none()
                             {
                                 y = if anchor <= center {
@@ -1538,7 +1550,11 @@ impl SceneIndex {
                             }
                             let header_bottom =
                                 rect.y + if rect.height >= 120.0 { 34.0 } else { 23.0 };
-                            if y < header_bottom || y + 31.0 > rect.y + rect.height - 5.0 {
+                            if compact_input {
+                                y = y.max(header_bottom);
+                            }
+                            let label_height = if compact_input { 23.0 } else { 31.0 };
+                            if y < header_bottom || y + label_height > rect.y + rect.height - 5.0 {
                                 continue;
                             }
                             let localized = labels.and_then(|v| {
@@ -1552,12 +1568,14 @@ impl SceneIndex {
                                 text: if viewport.zoom >= 0.65 {
                                     label_text(localized, name, locale)
                                 } else {
-                                    if labels.is_some_and(|label| label.symbol == "D/Q") {
+                                    if register {
                                         match name.as_str() {
                                             "y" => "Q",
                                             "qn" => "Q̅",
                                             "clk" => "CLK",
                                             "rst" => "RST",
+                                            "pr" => "P̅R̅",
+                                            "clr" => "C̅L̅R̅",
                                             _ => "D",
                                         }
                                         .into()
@@ -1574,9 +1592,9 @@ impl SceneIndex {
                                         },
                                     y,
                                     width: if gate.is_some() { 76.0 } else { 104.0 },
-                                    height: 31.0,
+                                    height: label_height,
                                 },
-                                font_size: 24.0,
+                                font_size: if compact_input { 18.0 } else { 24.0 },
                                 right_aligned: output,
                                 centered: false,
                                 bold: false,
@@ -1605,7 +1623,7 @@ impl SceneIndex {
                                             } else {
                                                 12.0
                                             },
-                                        y: y + 29.0,
+                                        y: y + label_height - 2.0,
                                         width,
                                         height: 19.0,
                                     },
@@ -1777,8 +1795,9 @@ fn draw_gate_leads(
 ) {
     for i in 0..inputs {
         let anchor = port_anchor(rect, i, inputs, false);
-        let y = if gate == crate::GateSymbol::Register {
-            [25., 52., 75.][i]
+        let register = gate == crate::GateSymbol::Register;
+        let y = if register {
+            [20., 35., 50., 65., 80.][i]
         } else if inputs == 1 {
             50.0
         } else if i == 0 {
@@ -1786,11 +1805,21 @@ fn draw_gate_leads(
         } else {
             75.0
         };
+        let x = if register && i >= 3 {
+            3.0
+        } else {
+            gate.input_x(y)
+        };
         let target = [
-            bounds.x + gate.input_x(y) * bounds.width / 100.0,
+            bounds.x + x * bounds.width / 100.0,
             bounds.y + y * bounds.height / 100.0,
         ];
-        let elbow = bounds.x - 12.0;
+        let elbow = bounds.x
+            - if register && matches!(i, 1 | 3) {
+                24.0
+            } else {
+                12.0
+            };
         for (a, b) in [
             (anchor, [elbow, anchor[1]]),
             ([elbow, anchor[1]], [elbow, target[1]]),

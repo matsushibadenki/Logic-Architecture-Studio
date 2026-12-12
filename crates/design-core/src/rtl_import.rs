@@ -25,7 +25,7 @@ fn lines(source: &str) -> Vec<&str> {
 fn statement_key(line: &str) -> Option<&str> {
     let mut words = line.split_ascii_whitespace();
     match words.next()? {
-        "always" => words.nth(2),
+        "always" => line.split_once("<=")?.0.split_ascii_whitespace().last(),
         "assign" => words.next(),
         module if module.starts_with("las_def_") || module.starts_with("las_width_") => words.next(),
         _ => None,
@@ -118,7 +118,7 @@ fn module_operations(
                 before.contains(".las_clk(las_clk)"),
                 |port| {
                     if n.kind == Kind::Register && !drivers.contains_key(&(id.as_str(), port)) {
-                        return super::model::shared_control(port)
+                        return super::model::register_control_default(port)
                             .expect("register control")
                             .to_owned();
                     }

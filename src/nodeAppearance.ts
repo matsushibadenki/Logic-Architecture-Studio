@@ -10,6 +10,12 @@ import {
 } from "./types";
 export const NODE_WIDTH = 288;
 export function nodeHeight(value: Kind | Node) {
+  if (
+    value === "register" ||
+    (typeof value !== "string" && value.kind === "register")
+  ) {
+    return NODE_WIDTH;
+  }
   if (typeof value !== "string")
     return Math.max(
       NODE_WIDTH,

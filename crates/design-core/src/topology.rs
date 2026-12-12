@@ -10,6 +10,16 @@ impl Document {
             .collect()
     }
 
+    pub(crate) fn requires_first_shared_reset(&self) -> bool {
+        let drivers = self.drivers();
+        self.nodes.iter().any(|node| {
+            node.kind == Kind::Register
+                && ["rst", "pr", "clr"]
+                    .into_iter()
+                    .all(|port| !drivers.contains_key(&(node.id.as_str(), port)))
+        })
+    }
+
     fn topological_levels(&self) -> Result<Vec<(&str, usize)>, String> {
         // Registers and unexpanded instances start columns, including in feedback loops.
         let mut pending: BTreeMap<_, _> = self

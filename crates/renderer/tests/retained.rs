@@ -430,7 +430,7 @@ fn schematic_register_shows_shared_controls_and_keeps_the_data_ports() {
             )
             .unwrap();
         assert_eq!(scene.visible_edges, 2);
-        for pin in ["D", "Q", "CLK", "RST"] {
+        for pin in ["D", "Q", "CLK", "RST", "P̅R̅", "C̅L̅R̅"] {
             assert!(scene.labels.iter().any(|label| label.text == pin));
         }
     }

@@ -208,6 +208,8 @@ const en = {
   resetSemantics: "Rising edge · synchronous active-high reset to 0",
   sharedRegisterControls:
     "An unwired CLK uses the shared clock. An unwired RST uses the shared reset.",
+  asyncRegisterControls:
+    "PR low sets Q to all ones. CLR low clears Q to zero. Both act immediately. Unwired pins are high. Keep at least one pin high.",
 
   importProject: "Open design",
   exportProject: "Save design",
@@ -658,6 +660,8 @@ const ja: Dictionary = {
   resetSemantics: "立ち上がり · 同期Highリセット → 0",
   sharedRegisterControls:
     "CLKが未接続の場合は共通クロックを、RSTが未接続の場合は共通リセットを使います。",
+  asyncRegisterControls:
+    "PRをLowにするとQは全ビット1に、CLRをLowにすると全ビット0になります。どちらも即時に動作します。未接続の端子はHighで、同時にLowにはできません。",
 
   importProject: "設計を開く",
   exportProject: "設計を保存",
@@ -1101,6 +1105,8 @@ const zh: Dictionary = {
   resetSemantics: "上升沿 · 同步高电平复位 → 0",
   sharedRegisterControls:
     "CLK 未连接时使用共用时钟，RST 未连接时使用共用复位信号。",
+  asyncRegisterControls:
+    "PR 为低电平时立即将 Q 置为全 1，CLR 为低电平时立即将 Q 清零。未连接的引脚为高电平。两者不可同时为低电平。",
 
   importProject: "打开设计",
   exportProject: "保存设计",

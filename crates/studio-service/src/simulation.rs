@@ -351,7 +351,7 @@ impl Trace {
                 || self.document.node(&edge.to)?.kind != Kind::Register
                 || drivers[edge.to.as_str()]
                     .iter()
-                    .any(|e| matches!(e.port.as_str(), "clk" | "rst"))
+                    .any(|e| matches!(e.port.as_str(), "clk" | "rst" | "pr" | "clr"))
                 || self.cycles[index].reset
             {
                 return Err("Wire is not a captured register input at this sample".into());
@@ -382,11 +382,13 @@ impl Trace {
             if node.kind == Kind::Register {
                 let edges = drivers.get(id).map_or(&[][..], Vec::as_slice);
                 let wired_clock = edges.iter().any(|edge| edge.port == "clk");
-                let wired_reset = edges.iter().any(|edge| edge.port == "rst");
+                let wired_reset = edges
+                    .iter()
+                    .any(|edge| matches!(edge.port.as_str(), "rst" | "pr" | "clr"));
                 shared_reset = !pre && !wired_clock && !wired_reset && self.cycles[index].reset;
                 // Explicit clocks can capture several times within a row. The
                 // single pre-shared-edge snapshot only describes shared captures.
-                if pre && !wired_clock {
+                if pre && !wired_clock && !wired_reset {
                     if let Some(i) = index.checked_sub(1) {
                         origin = json!({"node":id,"index":i,"pre":false});
                     }

@@ -31,7 +31,7 @@ export function GateSymbol({
   const inverted = ["not", "nand", "nor", "xnor"].includes(kind);
   const disjunction = ["or", "nor", "xor", "xnor"].includes(kind);
   const specialOutline = {
-    register: "M15 8 H85 V92 H15 Z M15 44 L25 52 L15 60",
+    register: "M15 8 H85 V92 H15 Z M15 28 L25 35 L15 42",
     input: "M16 28 H68 L84 50 L68 72 H16 Z",
     output: "M16 50 L32 28 H84 V72 H32 Z",
   };
@@ -53,7 +53,7 @@ export function GateSymbol({
     kind === "input"
       ? []
       : register
-        ? [25, 52, 75]
+        ? [20, 35, 50, 65, 80]
         : kind === "output" || kind === "not"
           ? [50]
           : [25, 75];
@@ -80,17 +80,20 @@ export function GateSymbol({
           {inputs.map((y, i) => {
             const anchor = (height * (i + 1)) / (inputs.length + 1);
             const t = (y - 10) / 80;
+            const elbow = left - (register && (i === 1 || i === 3) ? 24 : 12);
             const x = disjunction
               ? 12 + 64 * t * (1 - t)
               : register
-                ? 15
+                ? i >= 3
+                  ? 3
+                  : 15
                 : kind === "output"
                   ? 16
                   : 12;
             return (
               <path
                 key={y}
-                d={`M0 ${anchor} H${left - 12} V${top + y * ratio} H${left + x * ratio}`}
+                d={`M0 ${anchor} H${elbow} V${top + y * ratio} H${left + x * ratio}`}
               />
             );
           })}
@@ -115,24 +118,36 @@ export function GateSymbol({
         <path d={path} />
         {["xor", "xnor"].includes(kind) && <path d="M3 10 Q35 50 3 90" />}
         {inverted && <circle cx="88" cy="50" r="6" />}
-        {register && <circle cx="91" cy="73" r="6" />}
+        {register && (
+          <>
+            <circle cx="91" cy="73" r="6" />
+            <circle cx="9" cy="65" r="6" />
+            <circle cx="9" cy="80" r="6" />
+          </>
+        )}
         {register && zoom >= 0.4 && (
           <g
             className="schematic-pin-labels"
             textAnchor="middle"
             dominantBaseline="central"
           >
-            <text x="31.5" y="25">
+            <text x="31.5" y="20">
               D
             </text>
             <text x="69" y="27">
               Q
             </text>
-            <text x="42.5" y="52">
+            <text x="42.5" y="35">
               CLK
             </text>
-            <text x="37.5" y="75">
+            <text x="38" y="50">
               RST
+            </text>
+            <text x="38" y="65">
+              P̅R̅
+            </text>
+            <text x="38" y="80">
+              C̅L̅R̅
             </text>
             <text x="70" y="73">
               Q̅
