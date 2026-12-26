@@ -238,6 +238,10 @@ impl Service {
             return Ok(tool_status());
         }
         if req.method == "simulation.rtl_testbench" {
+            let target = match req.args.get("target") {
+                Some(value) => serde_json::from_value(value.clone()).map_err(|e| e.to_string())?,
+                None => rtl_stimuli::Target::Flattened,
+            };
             let _job = self
                 .rtl_job
                 .try_lock()
@@ -256,12 +260,22 @@ impl Service {
                 &self.root,
                 &snapshot,
                 req.args["engine"].as_str().ok_or("Missing engine")?,
+                target,
             )?;
             let state = self.state.lock().map_err(|e| e.to_string())?;
             if state.revision != snapshot.revision
                 || state.testbench.version != snapshot.testbench.version
             {
                 return Err("Circuit or stimulus table changed during RTL execution; rerun".into());
+            }
+            if target == rtl_stimuli::Target::Hierarchical {
+                jobs::begin_publish()?;
+                return Ok(json!({
+                    "revision": snapshot.revision,
+                    "testbench_version": snapshot.testbench.version,
+                    "comparison": run.comparison,
+                    "checks": run.checks
+                }));
             }
             let mut session = self.simulation.lock().map_err(|e| e.to_string())?;
             if session.version() != session_version {

@@ -2,7 +2,7 @@
 use crate::rtl_verification::{execute, log, RTL_INPUT_FILE, RTL_TESTBENCH_BYTES};
 use design_core::{
     describe_unknown, mask, modules::ElaborationOrigins, testbench::CheckReport, CycleInput,
-    CycleSample, Document, Kind, LogicValue, SignalSample, Workspace,
+    CycleSample, Document, Kind, LogicValue, Node, SignalSample, Workspace,
 };
 use serde_json::{json, Value};
 use std::{
@@ -21,8 +21,16 @@ pub(crate) struct Run {
     pub comparison: Value,
     pub vcd: String,
 }
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Target {
+    Flattened,
+    Hierarchical,
+}
+
 fn bench(
     doc: &Document,
+    nodes: &[&Node],
     cycles: &[CycleInput],
     observe_x: bool,
 ) -> Result<(String, String), String> {
@@ -56,11 +64,7 @@ fn bench(
         doc.name,
         connections.join(",")
     );
-    let signals: Vec<_> = doc
-        .nodes
-        .iter()
-        .map(|n| format!("dut.n_{}", n.name))
-        .collect();
+    let signals: Vec<_> = nodes.iter().map(|n| format!("dut.n_{}", n.name)).collect();
     writeln!(text, "stimulus_file = $fopen(\"{RTL_INPUT_FILE}\", \"r\");")
         .expect("write to String");
     text += "if (stimulus_file == 0) $fatal(1, \"Could not open RTL inputs\");\n";
@@ -152,7 +156,11 @@ fn parse_value(field: &str, width: u8) -> Result<LogicValue, &'static str> {
     Ok(LogicValue::known(bits))
 }
 
-fn samples(doc: &Document, cycles: &[CycleInput], text: &str) -> Result<Vec<SignalSample>, String> {
+fn samples(
+    nodes: &[&Node],
+    cycles: &[CycleInput],
+    text: &str,
+) -> Result<Vec<SignalSample>, String> {
     let mut samples = vec![];
     let mut done = false;
     for line in text.lines() {
@@ -166,13 +174,12 @@ fn samples(doc: &Document, cycles: &[CycleInput], text: &str) -> Result<Vec<Sign
             let i = samples.len();
             if done
                 || i >= cycles.len()
-                || fields.len() != doc.nodes.len() + 2
+                || fields.len() != nodes.len() + 2
                 || fields[1].parse::<usize>().ok() != Some(i)
             {
                 return Err("Malformed RTL sample stream".into());
             }
-            let values = doc
-                .nodes
+            let values = nodes
                 .iter()
                 .zip(&fields[2..])
                 .map(|(node, field)| {
@@ -243,13 +250,19 @@ fn compare(
     workspace: &Workspace,
     actual: &[CycleSample],
     reference: &[CycleSample],
+    target: Target,
 ) -> Result<(CheckReport, Value), String> {
     let doc = &workspace.document;
     let checks = workspace.testbench.check_samples(doc, actual)?;
+    let nodes: Vec<_> = doc
+        .nodes
+        .iter()
+        .filter(|node| target == Target::Flattened || node.kind == Kind::Output)
+        .collect();
     let mut passed = 0;
     let mut failures = vec![];
     for (i, (sample, rust)) in actual.iter().zip(reference).enumerate() {
-        for node in &doc.nodes {
+        for node in &nodes {
             if sample.values[&node.id] == rust.values[&node.id] {
                 passed += 1;
             } else if failures.len() < 100 {
@@ -259,10 +272,16 @@ fn compare(
     }
     Ok((
         checks,
-        json!({"total":actual.len()*doc.nodes.len(),"passed":passed,"failures":failures}),
+        json!({"total":actual.len()*nodes.len(),"passed":passed,"failures":failures}),
     ))
 }
-pub(crate) fn run(root: &Path, workspace: &Workspace, engine: &str) -> Result<Run, String> {
+pub(crate) fn run(
+    root: &Path,
+    workspace: &Workspace,
+    engine: &str,
+    target: Target,
+) -> Result<Run, String> {
+    let original = &workspace.document;
     let mut flat;
     let (workspace, origins) = if workspace.document.has_modules() {
         let (doc, origins) = workspace.document.flatten_with_origins()?;
@@ -272,8 +291,11 @@ pub(crate) fn run(root: &Path, workspace: &Workspace, engine: &str) -> Result<Ru
     } else {
         (workspace, ElaborationOrigins::default())
     };
-    let source = workspace.document.rtl()?;
-    run_source(root, workspace, engine, &source, &origins)
+    let source = match target {
+        Target::Flattened => workspace.document.rtl()?,
+        Target::Hierarchical => original.rtl()?,
+    };
+    run_source(root, workspace, engine, &source, &origins, target)
 }
 
 fn run_source(
@@ -282,15 +304,21 @@ fn run_source(
     engine: &str,
     source: &str,
     origins: &ElaborationOrigins,
+    target: Target,
 ) -> Result<Run, String> {
     crate::jobs::checkpoint()?;
-    if workspace
-        .testbench
-        .rows
-        .len()
-        .saturating_mul(workspace.document.nodes.len())
-        > 131_072
-    {
+    let doc = &workspace.document;
+    let nodes: Vec<_> = doc
+        .nodes
+        .iter()
+        .filter(|node| {
+            target == Target::Flattened || matches!(node.kind, Kind::Input | Kind::Output)
+        })
+        .collect();
+    if target == Target::Hierarchical && !nodes.iter().any(|node| node.kind == Kind::Output) {
+        return Err("Exported Verilog verification requires a top-level output".into());
+    }
+    if workspace.testbench.rows.len().saturating_mul(nodes.len()) > 131_072 {
         return Err("External trace exceeds 131072 node samples; use fewer cycles".into());
     }
     let compiler = crate::executable(match engine {
@@ -304,16 +332,15 @@ fn run_source(
     } else {
         None
     };
-    let doc = &workspace.document;
     let cycles = workspace.testbench.cycles(doc)?;
     let observed = doc.observe_cycles(&cycles)?;
-    if engine != "icarus" {
+    if target == Target::Flattened && engine != "icarus" {
         let unknown = doc.first_unknown_registers(&observed, origins);
         if !unknown.is_empty() {
             return Err(describe_unknown(&unknown, &workspace.locale, "Rust"));
         }
     }
-    let (bench, stimulus) = bench(doc, &cycles, engine == "icarus")?;
+    let (bench, stimulus) = bench(doc, &nodes, &cycles, engine == "icarus")?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -325,6 +352,16 @@ fn run_source(
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     let result = (|| -> Result<Run, String> {
+        let to_numeric = |observations: Vec<SignalSample>| {
+            cycles
+                .iter()
+                .zip(observations)
+                .enumerate()
+                .map(|(index, (cycle, values))| {
+                    CycleSample::from_observation(cycle, values, nodes.iter().copied(), index)
+                })
+                .collect::<Result<Vec<_>, String>>()
+        };
         fs::write(dir.join("design.v"), source).map_err(|e| e.to_string())?;
         fs::write(dir.join("testbench.v"), bench).map_err(|e| e.to_string())?;
         fs::write(dir.join(RTL_INPUT_FILE), stimulus).map_err(|e| e.to_string())?;
@@ -367,8 +404,8 @@ fn run_source(
         if !execute(&binary, args, &dir, "simulation.log", deadline)? {
             return Err("RTL simulation failed".into());
         }
-        let actual = samples(doc, &cycles, &log(&dir, "simulation.log"))?;
-        if engine == "icarus" {
+        let actual = samples(&nodes, &cycles, &log(&dir, "simulation.log"))?;
+        if target == Target::Flattened && engine == "icarus" {
             if let Err(error) = compare_unknown(doc, &observed, &actual, origins, &workspace.locale)
             {
                 fs::write(
@@ -379,13 +416,27 @@ fn run_source(
                 return Err(error);
             }
         }
-        let reference = doc.numeric_samples(&cycles, observed)?;
+        let reference = match target {
+            Target::Flattened => to_numeric(observed)?,
+            Target::Hierarchical => to_numeric(
+                observed
+                    .into_iter()
+                    .map(|values| {
+                        nodes
+                            .iter()
+                            .map(|node| (node.id.clone(), values[&node.id]))
+                            .collect()
+                    })
+                    .collect(),
+            )
+            .map_err(|error| format!("Rust reference: {error}"))?,
+        };
         fs::write(
             dir.join("reference.json"),
             serde_json::to_vec(&reference).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let actual = doc.numeric_samples(&cycles, actual)?;
+        let actual = to_numeric(actual).map_err(|error| format!("RTL observation: {error}"))?;
         if serde_json::to_vec(&(&cycles, &actual))
             .map_err(|e| e.to_string())?
             .len()
@@ -401,8 +452,9 @@ fn run_source(
         if !vcd.contains("$enddefinitions") || !vcd.contains("$var") || !vcd.contains("#") {
             return Err("RTL did not produce a valid VCD".into());
         }
-        let (checks, mut comparison) = compare(workspace, &actual, &reference)?;
+        let (checks, mut comparison) = compare(workspace, &actual, &reference, target)?;
         comparison["engine"] = json!(engine);
+        comparison["target"] = json!(target);
         comparison["artifact_directory"] = json!(dir);
         comparison["success"] =
             json!(comparison["passed"] == comparison["total"] && checks.passed == checks.total);
@@ -425,6 +477,11 @@ fn run_source(
 mod tests {
     use super::*;
     use std::{path::PathBuf, sync::Arc};
+
+    fn run(root: &Path, workspace: &Workspace, engine: &str) -> Result<Run, String> {
+        super::run(root, workspace, engine, Target::Flattened)
+    }
+
     struct Root(PathBuf);
     impl Root {
         fn new(name: &str) -> Self {
@@ -443,6 +500,121 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+
+    #[test]
+    #[ignore = "Requires installed Icarus, Verilator and C++ compiler"]
+    fn exported_verilog_checks_two_nested_width_overrides_in_both_simulators() {
+        let root = Root::new("hierarchical-widths");
+        let mut w = workspace(false);
+        let (inner, child) = w.document.group_module(&["sum".into()], "Adder").unwrap();
+        let (nested, _) = inner.group_module(&[child], "Wrapper").unwrap();
+        w.document = Arc::new(nested);
+        for definition in ["Adder", "Wrapper"] {
+            w.dispatch(
+                "module.set_width_parameter",
+                json!({
+                    "expected_revision": w.revision, "definition": definition, "width": 8
+                }),
+                "test",
+            )
+            .unwrap();
+        }
+        for width in [4u8, 6] {
+            let (doc, instance) = w
+                .document
+                .instantiate_module("Wrapper", 320., f32::from(width) * 200.)
+                .unwrap();
+            w.document = Arc::new(doc);
+            let a = format!("a{width}");
+            let b = format!("b{width}");
+            let result = format!("result{width}");
+            w.dispatch("design.apply_patch", json!({
+                "expected_revision": w.revision, "label": "Add specialized wrapper",
+                "operations": [
+                    {"op":"set_module_width","id":instance,"width":width},
+                    {"op":"add_node","node":{"id":a,"name":a,"kind":"input","width":width,"signed":true,"x":0,"y":300}},
+                    {"op":"add_node","node":{"id":b,"name":b,"kind":"input","width":width,"signed":true,"x":0,"y":600}},
+                    {"op":"add_node","node":{"id":result,"name":result,"kind":"output","width":width,"signed":true,"x":700,"y":300}},
+                    {"op":"connect","edge":{"id":format!("wire_a{width}"),"from":a,"to":instance,"port":"in0"}},
+                    {"op":"connect","edge":{"id":format!("wire_b{width}"),"from":b,"to":instance,"port":"in1"}},
+                    {"op":"connect","edge":{"id":format!("wire_result{width}"),"from":instance,"source_port":"out0","to":result,"port":"a"}}
+                ]
+            }), "test").unwrap();
+        }
+        let csv = "reset,in.a,in.b,in.a4,in.b4,in.a6,in.b6,expect.result,expect.result4,expect.result6\n0,7,3,7,3,7,3,10,-6,10\n0,-8,0,-8,-1,31,1,eq in.a,7,-32\n";
+        let rows = design_core::testbench::Testbench::import_csv(&w.document, csv).unwrap();
+        Arc::make_mut(&mut w.testbench).rows = rows;
+        let source = w.document.rtl().unwrap();
+        for width in [4u8, 6] {
+            assert!(source.contains(&format!("module las_width_{width}_Wrapper")));
+            assert!(source.contains(&format!("las_width_{width}_Adder inst_")));
+        }
+        fs::create_dir_all(root.0.join(".logic")).unwrap();
+        fs::write(
+            root.0.join(".logic/workspace.json"),
+            serde_json::to_vec(&w).unwrap(),
+        )
+        .unwrap();
+        let service = crate::Service::open(&root.0).unwrap();
+        let execute = |method: &str, args| {
+            service.execute(crate::Request {
+                method: method.into(),
+                args,
+                actor: "test".into(),
+            })
+        };
+        let initial = execute(
+            "simulation.testbench",
+            json!({
+                "expected_revision":w.revision,"expected_version":0
+            }),
+        )
+        .unwrap();
+        for engine in ["icarus", "verilator"] {
+            let result = execute("simulation.rtl_testbench", json!({
+                "expected_revision":w.revision, "expected_version":0, "engine":engine, "target":"hierarchical"
+            })).unwrap();
+            assert_eq!(result["revision"], w.revision);
+            assert_eq!(result["testbench_version"], 0);
+            assert_eq!(result["comparison"]["target"], "hierarchical");
+            assert_eq!(result["comparison"]["total"], 6);
+            assert_eq!(result["comparison"]["passed"], 6);
+            assert_eq!(result["checks"]["passed"], 6);
+            assert_eq!(result["checks"]["total"], 6);
+            let dir = result["comparison"]["artifact_directory"].as_str().unwrap();
+            assert_eq!(
+                fs::read_to_string(Path::new(dir).join("design.v")).unwrap(),
+                source
+            );
+        }
+        let current = execute("simulation.state", json!({})).unwrap();
+        assert_eq!(current["session"]["id"], initial["session"]["id"]);
+
+        let (flat, origins) = w.document.flatten_with_origins().unwrap();
+        let mut flat_workspace = w.clone();
+        flat_workspace.document = Arc::new(flat);
+        let bad_source = source.replace(
+            "assign n_sum = n_in0 + n_in1;",
+            "assign n_sum = n_in0 - n_in1;",
+        );
+        assert_ne!(bad_source, source);
+        let failing = run_source(
+            &root.0,
+            &flat_workspace,
+            "icarus",
+            &bad_source,
+            &origins,
+            Target::Hierarchical,
+        )
+        .unwrap();
+        assert_eq!(failing.comparison["success"], false);
+        assert!(failing.comparison["failures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|failure| failure["signal"] == "result4" && failure["cycle"] == 0));
+    }
+
     #[test]
     #[ignore = "Requires installed Icarus, Verilator and C++ compiler"]
     fn nested_modules_preserve_signed_pipeline_in_both_simulators() {
@@ -771,7 +943,8 @@ mod tests {
     fn bench_and_parser_enforce_edges_limits_and_complete_known_values() {
         let w = workspace(true);
         let (cycles, reference, _) = w.testbench.run(&w.document).unwrap();
-        let (text, stimulus) = bench(&w.document, &cycles, true).unwrap();
+        let nodes: Vec<_> = w.document.nodes.iter().collect();
+        let (text, stimulus) = bench(&w.document, &nodes, &cycles, true).unwrap();
         assert!(text.contains("#5; tb_clk=1; #1;"));
         assert_eq!(text.matches("LAS_SAMPLE").count(), 1);
         assert_eq!(stimulus, "1\n80\n0\n80\n0\nff\n0\n1\n1\nfd\n0\nfd\n0\nfd\n");
@@ -791,7 +964,7 @@ mod tests {
         text += "LAS_DONE\n";
         assert_eq!(
             w.document
-                .numeric_samples(&cycles, samples(&w.document, &cycles, &text).unwrap())
+                .numeric_samples(&cycles, samples(&nodes, &cycles, &text).unwrap())
                 .unwrap()[1]
                 .outputs["current"],
             "-128"
@@ -803,14 +976,14 @@ mod tests {
             text.replacen("80", "xx", 1),
             text.replacen("80", "100", 1),
         ] {
-            assert!(samples(&w.document, &cycles, &bad).is_err());
+            assert!(samples(&nodes, &cycles, &bad).is_err());
         }
         let mut actual = w
             .document
-            .numeric_samples(&cycles, samples(&w.document, &cycles, &text).unwrap())
+            .numeric_samples(&cycles, samples(&nodes, &cycles, &text).unwrap())
             .unwrap();
         actual[1].values.insert("sum".into(), 1);
-        let (_, report) = compare(&w, &actual, &reference).unwrap();
+        let (_, report) = compare(&w, &actual, &reference, Target::Flattened).unwrap();
         assert_eq!(report["passed"], report["total"].as_u64().unwrap() - 1);
         assert_eq!(report["failures"][0]["signal"], "sum");
     }
@@ -917,7 +1090,15 @@ mod tests {
         assert_eq!(r.checks.passed, 3);
         let w = workspace(false);
         let rtl = w.document.rtl().unwrap().replace("n_a + n_b", "n_a - n_b");
-        let r = run_source(&root.0, &w, "icarus", &rtl, &Default::default()).unwrap();
+        let r = run_source(
+            &root.0,
+            &w,
+            "icarus",
+            &rtl,
+            &Default::default(),
+            Target::Flattened,
+        )
+        .unwrap();
         assert_eq!(r.samples[2].outputs["result"], "-9");
         assert_eq!(r.comparison["success"], false);
         assert!(!r.comparison["failures"].as_array().unwrap().is_empty());
@@ -926,7 +1107,8 @@ mod tests {
             &w,
             "icarus",
             "invalid verilog",
-            &Default::default()
+            &Default::default(),
+            Target::Flattened
         )
         .is_err());
         let unknown = w
@@ -934,12 +1116,17 @@ mod tests {
             .rtl()
             .unwrap()
             .replace("n_a + n_b", "8'bxxxxxxxx");
-        assert!(
-            run_source(&root.0, &w, "icarus", &unknown, &Default::default())
-                .err()
-                .unwrap()
-                .contains("X/Z")
-        );
+        assert!(run_source(
+            &root.0,
+            &w,
+            "icarus",
+            &unknown,
+            &Default::default(),
+            Target::Flattened
+        )
+        .err()
+        .unwrap()
+        .contains("X/Z"));
     }
     #[test]
     #[ignore = "Requires installed Verilator and C++ compiler"]

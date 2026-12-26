@@ -15,12 +15,19 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { action, native, nativeAction } from "../store";
-import { simulate } from "../simulation";
+import { simulate, type Simulation } from "../simulation";
 import type { Snapshot, Stimulus } from "../types";
 import { translation } from "../i18n";
 import { Hint, IconButton } from "./ui";
 import { download } from "./Views";
 const emptyTable = { version: 0, rows: [] as Stimulus[] };
+type ExportedRtlReport = {
+  revision: number;
+  testbench_version: number;
+  comparison: NonNullable<Simulation["external"]> & { target: "hierarchical" };
+  checks: NonNullable<Simulation["checks"]>;
+};
+
 export function StimulusTable({
   snapshot,
   busy,
@@ -39,6 +46,10 @@ export function StimulusTable({
   const [running, setRunning] = useState(false);
   const job = useEdaJob();
   const [engine, setEngine] = useState("rust");
+  const [target, setTarget] = useState("flattened");
+  const result = job.job?.result as ExportedRtlReport | undefined;
+  const report =
+    result?.comparison?.target === "hierarchical" ? result : undefined;
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -206,7 +217,26 @@ export function StimulusTable({
             <option value="verilator">Verilator</option>
           </select>
         </label>
-        <Hint text={t("externalSimulationHint")} />
+        {engine !== "rust" && (
+          <label className="radix-control">
+            <span>{t("rtlStimulusTarget")}</span>
+            <select
+              value={target}
+              disabled={disabled}
+              onChange={(e) => setTarget(e.target.value)}
+            >
+              <option value="flattened">{t("rtlFlattened")}</option>
+              <option value="hierarchical">{t("rtlHierarchical")}</option>
+            </select>
+          </label>
+        )}
+        <Hint
+          text={t(
+            engine !== "rust" && target === "hierarchical"
+              ? "rtlHierarchicalHint"
+              : "externalSimulationHint",
+          )}
+        />
         <button
           className="primary"
           disabled={disabled || !!draft || !rows.length || mismatch}
@@ -220,7 +250,11 @@ export function StimulusTable({
               if (engine === "rust")
                 await simulate("simulation.testbench", args);
               else
-                await job.run("simulation.rtl_testbench", { ...args, engine });
+                await job.run("simulation.rtl_testbench", {
+                  ...args,
+                  engine,
+                  target,
+                });
             } finally {
               setRunning(false);
             }
@@ -236,6 +270,7 @@ export function StimulusTable({
         <Hint text={`${t("stimuliHint")} ${t("assertionHint")}`} />
       </div>
       <EdaJobStatus state={job} locale={snapshot.locale} />
+      {report && <ExportedRtlResult report={report} snapshot={snapshot} />}
       {(conflict || mismatch || error) && (
         <div role="alert" className="stimulus-warning">
           {error || (conflict ? t("stimuliConflict") : t("stimuliSchema"))}
@@ -384,6 +419,83 @@ export function StimulusTable({
           )}
         </>
       )}
+    </section>
+  );
+}
+
+function ExportedRtlResult({
+  report,
+  snapshot,
+}: {
+  report: ExportedRtlReport;
+  snapshot: Snapshot;
+}) {
+  const t = translation(snapshot.locale);
+  const { comparison, checks } = report;
+  const stale =
+    report.revision !== snapshot.revision ||
+    report.testbench_version !== snapshot.testbench?.version;
+  return (
+    <section
+      className={`stimulus-checks ${comparison.success ? "" : "has-failures"} ${stale ? "stale-data" : ""}`}
+    >
+      <strong role="status">
+        {t("rtlHierarchical")} ·{" "}
+        {comparison.engine === "icarus" ? "Icarus Verilog" : "Verilator"}
+        {" · "}
+        {t("rtlOutputSamples")} {comparison.passed}/{comparison.total}
+      </strong>
+      {stale && (
+        <div role="status">
+          {t(
+            report.revision !== snapshot.revision
+              ? "staleResults"
+              : "stimuliChanged",
+          )}
+        </div>
+      )}
+      <div>
+        {t("checks")} ·{" "}
+        {checks.total
+          ? `${checks.passed}/${checks.total} ${t("passed")}`
+          : t("noChecks")}
+      </div>
+      {comparison.failures.length > 0 && (
+        <details>
+          <summary>
+            {t("comparisonFailed")} · {comparison.total - comparison.passed}
+          </summary>
+          <ul className="stimulus-failures">
+            {comparison.failures.map((failure) => (
+              <li key={`${failure.cycle}-${failure.signal}`}>
+                {t("sample")} {failure.cycle + 1} · {failure.signal} · Rust{" "}
+                {failure.expected} / RTL {failure.actual}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {checks.failures.length > 0 && (
+        <details>
+          <summary>
+            {t("checks")} · {checks.failures.length}
+          </summary>
+          <ul className="stimulus-failures">
+            {checks.failures.map((failure) => (
+              <li key={`${failure.cycle}-${failure.signal}`}>
+                {t("sample")} {failure.cycle + 1} · {failure.signal} ·{" "}
+                {failure.expected} → {failure.actual}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <details>
+        <summary>{t("rtlArtifacts")}</summary>
+        <code style={{ overflowWrap: "anywhere" }}>
+          {comparison.artifact_directory}
+        </code>
+      </details>
     </section>
   );
 }

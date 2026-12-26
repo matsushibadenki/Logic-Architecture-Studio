@@ -387,6 +387,35 @@ fn known_values(values: SignalSample) -> Result<BTreeMap<String, u64>, String> {
         .collect()
 }
 
+impl CycleSample {
+    pub fn from_observation<'a>(
+        cycle: &CycleInput,
+        values: SignalSample,
+        nodes: impl IntoIterator<Item = &'a Node>,
+        index: usize,
+    ) -> Result<Self, String> {
+        let values =
+            known_values(values).map_err(|error| format!("Cycle {}: {error}", index + 1))?;
+        let mut outputs = BTreeMap::new();
+        let mut registers = BTreeMap::new();
+        for node in nodes {
+            let signals = match node.kind {
+                Kind::Output => &mut outputs,
+                Kind::Register => &mut registers,
+                _ => continue,
+            };
+            let bits = values.get(&node.id).ok_or("Missing observed signal")?;
+            signals.insert(node.name.clone(), node.decimal(*bits));
+        }
+        Ok(Self {
+            reset: cycle.reset,
+            outputs,
+            registers,
+            values,
+        })
+    }
+}
+
 impl Document {
     /// Resolve the bits on an edge from a validated, elaborated sample.
     pub fn edge_value(&self, edge: &Edge, values: &BTreeMap<String, u64>) -> u64 {
@@ -578,19 +607,7 @@ impl Document {
             .zip(observed)
             .enumerate()
             .map(|(index, (cycle, values))| {
-                let values = known_values(values)
-                    .map_err(|error| format!("Cycle {}: {error}", index + 1))?;
-                Ok(CycleSample {
-                    reset: cycle.reset,
-                    outputs: self.sample_outputs(&values),
-                    registers: self
-                        .nodes
-                        .iter()
-                        .filter(|node| node.kind == Kind::Register)
-                        .map(|node| (node.name.clone(), node.decimal(values[&node.id])))
-                        .collect(),
-                    values,
-                })
+                CycleSample::from_observation(cycle, values, &self.nodes, index)
             })
             .collect()
     }
