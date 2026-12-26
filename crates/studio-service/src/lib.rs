@@ -298,20 +298,30 @@ impl Service {
                 (state.revision, state.document.clone())
             };
             if req.method == "verify.formal" {
-                return rtl_verification::prove_alu(&self.root, revision, &document);
+                let result = rtl_verification::prove_alu(&self.root, revision, &document)?;
+                let state = self.state.lock().map_err(|e| e.to_string())?;
+                if state.revision != revision {
+                    return Err("Circuit changed during formal verification; rerun".into());
+                }
+                return Ok(result);
             }
             let vectors = if req.args["vectors"].is_null() {
                 design_core::alu_vectors(&document)?
             } else {
                 serde_json::from_value(req.args["vectors"].clone()).map_err(|e| e.to_string())?
             };
-            return match req.args["engine"].as_str().unwrap_or("icarus") {
+            let result = match req.args["engine"].as_str().unwrap_or("icarus") {
                 "icarus" => rtl_verification::run(&self.root, revision, &document, &vectors),
                 "verilator" => {
                     rtl_verification::run_verilator(&self.root, revision, &document, &vectors)
                 }
                 _ => Err("Unsupported RTL engine".into()),
-            };
+            }?;
+            let state = self.state.lock().map_err(|e| e.to_string())?;
+            if state.revision != revision {
+                return Err("Circuit changed during RTL verification; rerun".into());
+            }
+            return Ok(result);
         }
         if req.method == "synthesis.run" {
             let _job = self

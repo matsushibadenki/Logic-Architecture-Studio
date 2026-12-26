@@ -7,6 +7,8 @@
 
 ## Near-term priorities
 
+- ⭕️ [Pending] Added revision guards to reject RTL and formal verification results after concurrent circuit changes. Formatting and diff checks pass; compilation and regression tests remain unverified because the development disk ran out of space.
+
 1. 🟠 [Next] Link verification evidence to the revision, stimulus version, engine and tested instance widths. Invalidate the evidence when any of these change. Show it in module and candidate review.
 
 - 🟢 [Done] Run the exported hierarchical Verilog with saved stimuli from Signal Evaluation or MCP. Compare top-level outputs with Rust and check saved assertions. Both Icarus and Verilator matched all six output samples for a nested definition with explicit 4- and 6-bit WIDTH overrides and its 8-bit default. A deliberate RTL operator change produced an output mismatch. Web QA on macOS covered a nested sequential circuit with 14/14 output samples matching, stale results after a stimulus edit, and a reported assertion failure at cycle 1. Flattened RTL remains available for all-node traces.
