@@ -1,11 +1,13 @@
 import { ArrowRight, CircleCheck, CircleX, TriangleAlert } from "lucide-react";
 import type { translation } from "../i18n";
+import { ProposalEvidence, type Evidence } from "./VerificationEvidence";
 
 type Translate = ReturnType<typeof translation>;
 
 export type CheckResult =
   | { error: string }
   | {
+      evidence?: Evidence;
       report: {
         passed: number;
         total: number;
@@ -79,6 +81,9 @@ export function ProposalReport({
             </strong>
             <span>{t("modelPassed")}</span>
           </p>
+          {result.evidence && (
+            <ProposalEvidence evidence={result.evidence} t={t} />
+          )}
           {result.report.failures.length > 0 && (
             <ul className="proposal-failures">
               {result.report.failures.map((f) => (

@@ -195,6 +195,80 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    #[ignore = "Requires installed Icarus and Yosys"]
+    fn verification_jobs_reject_results_after_a_concurrent_edit() {
+        let dir = std::env::temp_dir().join(format!("las-stale-jobs-{}", std::process::id()));
+        let service = Service::open(&dir).unwrap();
+        let invoke = |method: &str, args| {
+            service
+                .execute(Request {
+                    method: method.into(),
+                    args,
+                    actor: "test".into(),
+                })
+                .unwrap()
+        };
+        for (revision, method, prefix, error) in [
+            (
+                0,
+                "verify.rtl",
+                "rtl-icarus-",
+                "Circuit changed during RTL verification",
+            ),
+            (
+                1,
+                "verify.formal",
+                "formal-",
+                "Circuit changed during formal verification",
+            ),
+        ] {
+            let job = invoke(
+                "job.start",
+                json!({
+                    "method":method, "args":{"expected_revision":revision}
+                }),
+            );
+            let status = || invoke("job.status", json!({"id":job["id"]}));
+            let deadline = Instant::now() + Duration::from_secs(45);
+            // Creation of the run directory happens after the worker captures its revision.
+            while !std::fs::read_dir(dir.join(".logic/runs"))
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+            {
+                let current = status();
+                assert_eq!(current["status"], "running", "{current}");
+                assert!(Instant::now() < deadline, "{current}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            invoke(
+                "design.apply_patch",
+                json!({
+                    "expected_revision":revision, "label":"Move while verifying",
+                    "operations":[{"op":"update_node","id":"add","x":100 + revision * 30}]
+                }),
+            );
+            loop {
+                let current = status();
+                if current["status"] == "failed" {
+                    assert!(
+                        current["error"].as_str().unwrap().contains(error),
+                        "{current}"
+                    );
+                    assert!(current.get("result").is_none());
+                    break;
+                }
+                assert_eq!(current["status"], "running", "{current}");
+                assert!(Instant::now() < deadline, "{current}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        drop(service);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     #[ignore = "Requires installed Verilator, a C++ compiler and Yosys"]
     fn real_verification_and_synthesis_cancel_then_rerun() {
         let dir = std::env::temp_dir().join(format!("las-jobs-{}", std::process::id()));

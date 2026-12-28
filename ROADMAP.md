@@ -7,9 +7,8 @@
 
 ## Near-term priorities
 
-- ⭕️ [Pending] Added revision guards to reject RTL and formal verification results after concurrent circuit changes. Formatting and diff checks pass; compilation and regression tests remain unverified because the development disk ran out of space.
-
-1. 🟠 [Next] Link verification evidence to the revision, stimulus version, engine and tested instance widths. Invalidate the evidence when any of these change. Show it in module and candidate review.
+- 🟢 [Done] Reject RTL and formal verification results after concurrent circuit changes. The macOS integration test edited the design after each run captured its revision and confirmed that the Icarus and Yosys jobs returned stale-revision errors.
+- 🟢 [Done] Link saved-stimulus verification evidence to the circuit revision, stimulus version, simulator, verification scope and every resolved instance WIDTH. Show it in the module editor and on each side of candidate review. Mac integration tests checked the 8-, 4- and 6-bit instances using Rust, Icarus and Verilator. Web QA confirmed an inherited 4-bit width and removal of the stale evidence after a stimulus update.
 
 - 🟢 [Done] Run the exported hierarchical Verilog with saved stimuli from Signal Evaluation or MCP. Compare top-level outputs with Rust and check saved assertions. Both Icarus and Verilator matched all six output samples for a nested definition with explicit 4- and 6-bit WIDTH overrides and its 8-bit default. A deliberate RTL operator change produced an output mismatch. Web QA on macOS covered a nested sequential circuit with 14/14 output samples matching, stale results after a stimulus edit, and a reported assertion failure at cycle 1. Flattened RTL remains available for all-node traces.
 - 🟢 [Done] Diagnose the first post-settling sample containing X for each register. Show full instance paths and compare known and unknown bits against Icarus. macOS desktop QA exercised a two-level Q̅-clocked counter with the clock held low, asynchronous CLR and release. Rust and Icarus each reported both registers at cycle 1 and matched 96/96 signal samples. Asserting CLR in the first row restored 5/5 passing expectations with 96/96 samples matching.

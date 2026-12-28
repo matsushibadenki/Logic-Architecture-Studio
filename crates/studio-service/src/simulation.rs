@@ -1,4 +1,5 @@
 //! Ephemeral, shared simulation state. Windows are replicas, never trace owners.
+use crate::verification_evidence::{Evidence, Recent, Summary};
 use design_core::modules::ElaborationOrigins;
 use design_core::{CycleInput, CycleSample, Document, Kind, Workspace};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ pub(crate) struct Session {
     generation: u64,
     version: u64,
     trace: Option<Trace>,
+    evidence: Recent,
 }
 #[derive(Default, Serialize)]
 struct ScopeMarks {
@@ -87,6 +89,11 @@ impl Session {
     pub(crate) fn version(&self) -> u64 {
         self.version
     }
+
+    pub(crate) fn record_evidence(&mut self, evidence: Evidence) {
+        self.evidence.record(evidence);
+    }
+
     pub(crate) fn install_external(
         &mut self,
         workspace: &Workspace,
@@ -112,6 +119,7 @@ impl Session {
             external: Some(run.comparison),
             external_vcd: Some(run.vcd),
         });
+        self.record_evidence(run.evidence);
         Ok(())
     }
 
@@ -134,6 +142,12 @@ impl Session {
         args: &Value,
     ) -> Result<Value, String> {
         match method {
+            "simulation.evidence" => {
+                let path = args["path"]
+                    .as_str()
+                    .ok_or("Missing module instance path")?;
+                return Ok(self.evidence.instance(workspace.into(), path));
+            }
             "simulation.cycles" | "simulation.evaluate" | "simulation.testbench" => {
                 if method != "simulation.evaluate"
                     && args["expected_revision"].as_u64() != Some(workspace.revision)
@@ -175,6 +189,13 @@ impl Session {
                     .len();
                 if trace_bytes > 4 * 1024 * 1024 {
                     return Err("Trace exceeds 4 MiB; use fewer cycles".into());
+                }
+                if let Some(report) = &checks {
+                    self.record_evidence(Evidence::new(
+                        workspace.into(),
+                        Summary::rust(cycles.len(), report),
+                        &origins,
+                    ));
                 }
                 let id = self.next_trace_id();
                 let radix = self.trace.as_ref().map_or(10, |t| t.radix);

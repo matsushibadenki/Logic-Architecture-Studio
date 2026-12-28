@@ -20,6 +20,7 @@ mod tool_guest;
 mod tool_process;
 #[cfg(target_os = "macos")]
 mod tool_volume;
+mod verification_evidence;
 use design_core::Workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -270,11 +271,16 @@ impl Service {
             }
             if target == rtl_stimuli::Target::Hierarchical {
                 jobs::begin_publish()?;
+                self.simulation
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .record_evidence(run.evidence.clone());
                 return Ok(json!({
                     "revision": snapshot.revision,
                     "testbench_version": snapshot.testbench.version,
                     "comparison": run.comparison,
-                    "checks": run.checks
+                    "checks": run.checks,
+                    "evidence": run.evidence
                 }));
             }
             let mut session = self.simulation.lock().map_err(|e| e.to_string())?;

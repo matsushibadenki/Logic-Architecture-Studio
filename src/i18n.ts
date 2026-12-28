@@ -47,6 +47,8 @@ const en = {
   assertionHint:
     "Blank: skip. Enter a number or a comparison such as eq in.data, eq prev.out.result, or lt 0. Operators: eq/ne/lt/le/gt/ge.",
   checks: "Checks",
+  verificationEvidence: "Verification evidence",
+  stimulusVersion: "Stimulus v",
   noChecks: "No expectations specified",
   stimuliChanged: "Stimulus table changed — rerun to check current inputs",
   stimuliConflict:
@@ -506,6 +508,8 @@ const ja: Dictionary = {
   assertionHint:
     "空欄はスキップ。数値、または eq in.data、eq prev.out.result、lt 0 のような比較を入力。演算子: eq/ne/lt/le/gt/ge。",
   checks: "期待値チェック",
+  verificationEvidence: "検証記録",
+  stimulusVersion: "刺激表 v",
   noChecks: "期待値は未指定です",
   stimuliChanged: "入力表が変更されています。再実行してください",
   stimuliConflict:
@@ -963,6 +967,8 @@ const zh: Dictionary = {
   assertionHint:
     "留空则跳过。可输入数值或比较式，例如 eq in.data、eq prev.out.result、lt 0。运算符：eq/ne/lt/le/gt/ge。",
   checks: "期望值检查",
+  verificationEvidence: "验证记录",
+  stimulusVersion: "激励表 v",
   noChecks: "未指定期望值",
   stimuliChanged: "激励表已更改，请重新运行",
   stimuliConflict: "电路或保存的激励表已更改。请放弃草稿并重新加载。",

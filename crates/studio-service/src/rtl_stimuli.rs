@@ -1,5 +1,6 @@
 //! Run saved, validated stimulus rows against generated RTL only.
 use crate::rtl_verification::{execute, log, RTL_INPUT_FILE, RTL_TESTBENCH_BYTES};
+use crate::verification_evidence::{Counts, Evidence, Summary, Version};
 use design_core::{
     describe_unknown, mask, modules::ElaborationOrigins, testbench::CheckReport, CycleInput,
     CycleSample, Document, Kind, LogicValue, Node, SignalSample, Workspace,
@@ -20,6 +21,7 @@ pub(crate) struct Run {
     pub checks: CheckReport,
     pub comparison: Value,
     pub vcd: String,
+    pub evidence: Evidence,
 }
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -251,7 +253,7 @@ fn compare(
     actual: &[CycleSample],
     reference: &[CycleSample],
     target: Target,
-) -> Result<(CheckReport, Value), String> {
+) -> Result<(CheckReport, Counts, Vec<Value>), String> {
     let doc = &workspace.document;
     let checks = workspace.testbench.check_samples(doc, actual)?;
     let nodes: Vec<_> = doc
@@ -272,7 +274,11 @@ fn compare(
     }
     Ok((
         checks,
-        json!({"total":actual.len()*nodes.len(),"passed":passed,"failures":failures}),
+        Counts {
+            total: actual.len() * nodes.len(),
+            passed,
+        },
+        failures,
     ))
 }
 pub(crate) fn run(
@@ -321,12 +327,13 @@ fn run_source(
     if workspace.testbench.rows.len().saturating_mul(nodes.len()) > 131_072 {
         return Err("External trace exceeds 131072 node samples; use fewer cycles".into());
     }
-    let compiler = crate::executable(match engine {
-        "icarus" => "iverilog",
-        "verilator" => "verilator",
+    let (engine, command) = match engine {
+        "icarus" => ("icarus", "iverilog"),
+        "verilator" => ("verilator", "verilator"),
         _ => return Err("Unsupported RTL engine".into()),
-    })
-    .ok_or_else(|| format!("{engine} is not installed"))?;
+    };
+    let compiler =
+        crate::executable(command).ok_or_else(|| format!("{engine} is not installed"))?;
     let runtime = if engine == "icarus" {
         Some(crate::executable("vvp").ok_or("Icarus vvp is not installed")?)
     } else {
@@ -452,19 +459,39 @@ fn run_source(
         if !vcd.contains("$enddefinitions") || !vcd.contains("$var") || !vcd.contains("#") {
             return Err("RTL did not produce a valid VCD".into());
         }
-        let (checks, mut comparison) = compare(workspace, &actual, &reference, target)?;
-        comparison["engine"] = json!(engine);
-        comparison["target"] = json!(target);
-        comparison["artifact_directory"] = json!(dir);
-        comparison["success"] =
-            json!(comparison["passed"] == comparison["total"] && checks.passed == checks.total);
-        fs::write(dir.join("result.json"),serde_json::to_vec_pretty(&json!({"revision":workspace.revision,"testbench_version":workspace.testbench.version,"comparison":comparison,"checks":checks,"samples":actual})).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        let (checks, agreement, failures) = compare(workspace, &actual, &reference, target)?;
+        let comparison = json!({
+            "engine": engine, "target": target, "artifact_directory": dir,
+            "passed": agreement.passed, "total": agreement.total, "failures": failures,
+            "success": agreement.passed == agreement.total && checks.passed == checks.total
+        });
+        let evidence = Evidence::new(
+            Version::from(workspace),
+            Summary {
+                engine,
+                target: Some(target),
+                cycles: cycles.len(),
+                assertions: (&checks).into(),
+                agreement: Some(agreement),
+            },
+            origins,
+        );
+        let result = json!({
+            "revision": workspace.revision, "testbench_version": workspace.testbench.version,
+            "comparison": comparison, "checks": checks, "samples": actual, "evidence": evidence
+        });
+        fs::write(
+            dir.join("result.json"),
+            serde_json::to_vec_pretty(&result).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
         Ok(Run {
             cycles,
             samples: actual,
             checks,
             comparison,
             vcd,
+            evidence,
         })
     })();
     result.map_err(|e| {
@@ -507,8 +534,11 @@ mod tests {
         let root = Root::new("hierarchical-widths");
         let mut w = workspace(false);
         let (inner, child) = w.document.group_module(&["sum".into()], "Adder").unwrap();
-        let (nested, _) = inner.group_module(&[child], "Wrapper").unwrap();
+        let (nested, default_instance) = inner
+            .group_module(std::slice::from_ref(&child), "Wrapper")
+            .unwrap();
         w.document = Arc::new(nested);
+        let mut instances = vec![(default_instance, 8)];
         for definition in ["Adder", "Wrapper"] {
             w.dispatch(
                 "module.set_width_parameter",
@@ -540,6 +570,7 @@ mod tests {
                     {"op":"connect","edge":{"id":format!("wire_result{width}"),"from":instance,"source_port":"out0","to":result,"port":"a"}}
                 ]
             }), "test").unwrap();
+            instances.push((instance, width));
         }
         let csv = "reset,in.a,in.b,in.a4,in.b4,in.a6,in.b6,expect.result,expect.result4,expect.result6\n0,7,3,7,3,7,3,10,-6,10\n0,-8,0,-8,-1,31,1,eq in.a,7,-32\n";
         let rows = design_core::testbench::Testbench::import_csv(&w.document, csv).unwrap();
@@ -581,11 +612,34 @@ mod tests {
             assert_eq!(result["comparison"]["passed"], 6);
             assert_eq!(result["checks"]["passed"], 6);
             assert_eq!(result["checks"]["total"], 6);
+            assert_eq!(result["evidence"]["summary"]["engine"], engine);
+            assert_eq!(
+                result["evidence"]["summary"]["agreement"],
+                json!({"passed":6,"total":6})
+            );
             let dir = result["comparison"]["artifact_directory"].as_str().unwrap();
             assert_eq!(
                 fs::read_to_string(Path::new(dir).join("design.v")).unwrap(),
                 source
             );
+            let artifact: Value = serde_json::from_str(
+                &fs::read_to_string(Path::new(dir).join("result.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(artifact["evidence"], result["evidence"]);
+        }
+        for (instance, width) in &instances {
+            let path = format!("/{instance}/{child}");
+            let review = execute("simulation.evidence", json!({"path":path})).unwrap();
+            assert_eq!(review["revision"], w.revision);
+            assert_eq!(review["testbench_version"], 0);
+            let records = review["records"].as_array().unwrap();
+            assert_eq!(records.len(), 3);
+            for (record, engine) in records.iter().zip(["verilator", "icarus", "rust"]) {
+                assert_eq!(record["instance"]["definition"], "Adder");
+                assert_eq!(record["instance"]["width"], *width);
+                assert_eq!(record["summary"]["engine"], engine);
+            }
         }
         let current = execute("simulation.state", json!({})).unwrap();
         assert_eq!(current["session"]["id"], initial["session"]["id"]);
@@ -613,6 +667,42 @@ mod tests {
             .unwrap()
             .iter()
             .any(|failure| failure["signal"] == "result4" && failure["cycle"] == 0));
+        let path = format!("/{}/{child}", instances[1].0);
+        execute(
+            "testbench.import_csv",
+            json!({
+                "expected_revision":w.revision, "expected_version":0, "source":csv
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            execute("simulation.evidence", json!({"path":path})).unwrap()["records"],
+            json!([])
+        );
+        execute(
+            "simulation.testbench",
+            json!({
+                "expected_revision":w.revision, "expected_version":1
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            execute("simulation.evidence", json!({"path":path})).unwrap()["records"][0]["summary"]
+                ["engine"],
+            "rust"
+        );
+        execute(
+            "design.apply_patch",
+            json!({
+                "expected_revision":w.revision, "label":"Edit layout",
+                "operations":[{"op":"update_node", "id":instances[1].0, "x":410}]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            execute("simulation.evidence", json!({"path":path})).unwrap()["records"],
+            json!([])
+        );
     }
 
     #[test]
@@ -983,9 +1073,9 @@ mod tests {
             .numeric_samples(&cycles, samples(&nodes, &cycles, &text).unwrap())
             .unwrap();
         actual[1].values.insert("sum".into(), 1);
-        let (_, report) = compare(&w, &actual, &reference, Target::Flattened).unwrap();
-        assert_eq!(report["passed"], report["total"].as_u64().unwrap() - 1);
-        assert_eq!(report["failures"][0]["signal"], "sum");
+        let (_, agreement, failures) = compare(&w, &actual, &reference, Target::Flattened).unwrap();
+        assert_eq!(agreement.passed, agreement.total - 1);
+        assert_eq!(failures[0]["signal"], "sum");
     }
     #[test]
     #[ignore = "Requires installed Icarus, Verilator and C++ compiler"]

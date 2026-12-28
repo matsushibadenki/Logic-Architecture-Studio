@@ -236,6 +236,7 @@ pub struct InstancePorts {
 pub struct InstanceOrigin {
     pub definition: String,
     pub display_path: String,
+    pub width: Option<u8>,
     pub ports: InstancePorts,
 }
 
@@ -362,6 +363,7 @@ impl Document {
                                 InstanceOrigin {
                                     definition: definition.clone(),
                                     display_path: format!("{parent}/{}", n.name),
+                                    width: width_override.or(def.width_parameter),
                                     ports: InstancePorts::default(),
                                 },
                             );

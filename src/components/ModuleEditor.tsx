@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CircuitCanvas } from "./Canvas";
 import { Inspector } from "./Inspector";
 import { Library } from "./Sidebar";
+import { ModuleVerificationEvidence } from "./VerificationEvidence";
 import { action, rpc } from "../store";
 import { translation } from "../i18n";
 import {
@@ -129,43 +130,51 @@ export function ModuleEditor({
   };
   return (
     <main className="module-editor">
-      <nav className="module-editor-breadcrumb" aria-label={t("modules")}>
-        <button onClick={back}>{root.document.name}</button>
-        {path.map((item, index) => {
-          const label = instances[index]?.name ?? item.definition;
-          return (
-            <span key={index}>
-              {" / "}
-              {index === path.length - 1 ? (
-                <strong aria-current="location" title={item.definition}>
-                  {label}
-                </strong>
-              ) : (
-                <button onClick={() => navigate(path.slice(0, index + 1))}>
-                  {label}
-                </button>
-              )}
-            </span>
-          );
-        })}
-        <span className="toolbar-spacer" />
-        <button
-          disabled={!root.can_undo}
-          onClick={() =>
-            void action("design.undo", { expected_revision: root.revision })
-          }
-        >
-          {t("undo")}
-        </button>
-        <button
-          disabled={!root.can_redo}
-          onClick={() =>
-            void action("design.redo", { expected_revision: root.revision })
-          }
-        >
-          {t("redo")}
-        </button>
-      </nav>
+      <header>
+        <nav className="module-editor-breadcrumb" aria-label={t("modules")}>
+          <button onClick={back}>{root.document.name}</button>
+          {path.map((item, index) => {
+            const label = instances[index]?.name ?? item.definition;
+            return (
+              <span key={index}>
+                {" / "}
+                {index === path.length - 1 ? (
+                  <strong aria-current="location" title={item.definition}>
+                    {label}
+                  </strong>
+                ) : (
+                  <button onClick={() => navigate(path.slice(0, index + 1))}>
+                    {label}
+                  </button>
+                )}
+              </span>
+            );
+          })}
+          <span className="toolbar-spacer" />
+          <button
+            disabled={!root.can_undo}
+            onClick={() =>
+              void action("design.undo", { expected_revision: root.revision })
+            }
+          >
+            {t("undo")}
+          </button>
+          <button
+            disabled={!root.can_redo}
+            onClick={() =>
+              void action("design.redo", { expected_revision: root.revision })
+            }
+          >
+            {t("redo")}
+          </button>
+        </nav>
+        <ModuleVerificationEvidence
+          path={scope}
+          revision={root.revision}
+          stimulusVersion={root.testbench?.version}
+          t={t}
+        />
+      </header>
       {snapshot ? (
         <div className="module-editor-columns">
           <aside aria-label={t("library")}>

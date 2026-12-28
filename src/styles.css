@@ -2830,6 +2830,36 @@ html.toolbar-document,
   overflow-wrap: anywhere;
 }
 
+.verification-evidence {
+  overflow-wrap: anywhere;
+}
+
+.verification-evidence summary {
+  cursor: pointer;
+}
+
+.module-verification {
+  padding: 6px 12px;
+  background: var(--color-panel-deep);
+  border-bottom: 1px solid var(--color-rule);
+  font-size: 12px;
+}
+
+.verification-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding-block: 4px;
+}
+
+.verification-instances {
+  max-height: 140px;
+  overflow: auto;
+  margin-block: 4px;
+  padding-inline-start: 20px;
+}
+
 .module-editor-columns {
   display: grid;
   grid-template-columns: minmax(105px, 180px) minmax(0, 1fr) minmax(

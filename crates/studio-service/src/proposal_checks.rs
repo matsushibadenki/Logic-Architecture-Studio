@@ -1,4 +1,5 @@
 mod regression;
+use crate::verification_evidence::{Evidence, Summary, Version};
 use crate::Service;
 use design_core::{apply, testbench::Testbench, Document, Kind, Patch};
 use serde::{Deserialize, Serialize};
@@ -14,12 +15,29 @@ struct Request {
 
 type OutputSample = BTreeMap<String, String>;
 
-fn run(document: &Document, bench: &Testbench) -> (Value, Option<Vec<OutputSample>>) {
-    match bench.run(document) {
+fn run(
+    document: &Document,
+    bench: &Testbench,
+    version: Version,
+) -> (Value, Option<Vec<OutputSample>>) {
+    let flat;
+    let (document, origins) = if document.has_modules() {
+        match document.flatten_with_origins() {
+            Ok((elaborated, origins)) => {
+                flat = elaborated;
+                (&flat, origins)
+            }
+            Err(error) => return (json!({"error":error}), None),
+        }
+    } else {
+        (document, Default::default())
+    };
+    match bench.run_elaborated(document, &origins, "en") {
         Ok((_, samples, mut report)) => {
+            let evidence = Evidence::new(version, Summary::rust(samples.len(), &report), &origins);
             report.failures.truncate(5);
             let outputs = samples.into_iter().map(|sample| sample.outputs).collect();
-            (json!({"report":report}), Some(outputs))
+            (json!({"report":report, "evidence":evidence}), Some(outputs))
         }
         Err(error) => (json!({"error":error}), None),
     }
@@ -111,8 +129,12 @@ pub(crate) fn compare(service: &Service, args: Value) -> Result<Value, String> {
         return Err("Save stimulus rows with expected outputs before comparing a proposal.".into());
     }
     let candidate = apply(&document, &patch.operations)?;
-    let (baseline, before) = run(&document, &bench);
-    let (proposed, after) = run(&candidate, &bench);
+    let version = Version {
+        revision: patch.expected_revision,
+        testbench_version: bench.version,
+    };
+    let (baseline, before) = run(&document, &bench, version);
+    let (proposed, after) = run(&candidate, &bench, version);
     let impact = before
         .as_deref()
         .zip(after.as_deref())
@@ -124,6 +146,12 @@ pub(crate) fn compare(service: &Service, args: Value) -> Result<Value, String> {
             regression::search(&document, &candidate, &bench)
                 .unwrap_or_else(|error| json!({"status":"error","error":error}))
         });
+    let state = service.state.lock().map_err(|err| err.to_string())?;
+    if Version::from(&*state) != version {
+        return Err(
+            "The circuit or stimulus table changed during comparison. Run it again.".into(),
+        );
+    }
     Ok(json!({
         "revision":patch.expected_revision,
         "testbench_version":bench.version,
@@ -158,8 +186,12 @@ mod tests {
             )
             .unwrap(),
         };
-        let (base_report, before) = run(&baseline, &bench);
-        let (report, after) = run(&candidate, &bench);
+        let version = Version {
+            revision: 0,
+            testbench_version: bench.version,
+        };
+        let (base_report, before) = run(&baseline, &bench, version);
+        let (report, after) = run(&candidate, &bench, version);
         assert_eq!(base_report["report"]["passed"], 4);
         assert_eq!(report["report"]["passed"], 3);
         let impact = observed_outputs(&before.unwrap(), &after.unwrap(), &bench, &candidate);
@@ -197,6 +229,15 @@ mod tests {
         assert_eq!(result["baseline"]["report"]["passed"], 1);
         assert_eq!(result["candidate"]["report"]["passed"], 0);
         assert_eq!(result["candidate"]["report"]["failures"][0]["actual"], "1");
+        for (variant, passed) in [("baseline", 1), ("candidate", 0)] {
+            assert_eq!(result[variant]["evidence"]["revision"], 0);
+            assert_eq!(result[variant]["evidence"]["testbench_version"], 1);
+            assert_eq!(result[variant]["evidence"]["summary"]["engine"], "rust");
+            assert_eq!(
+                result[variant]["evidence"]["summary"]["assertions"]["passed"],
+                passed
+            );
+        }
         assert_eq!(command("project.inspect", json!({})).unwrap(), before);
 
         let mut changed = args.clone();
@@ -208,6 +249,7 @@ mod tests {
         changed["patch"]["operations"] = json!([{"op":"disconnect","id":"select_result"}]);
         let incomplete = command("design.check_proposal", changed).unwrap();
         assert!(incomplete["candidate"]["error"].is_string());
+        assert!(incomplete["candidate"].get("evidence").is_none());
         assert!(incomplete["output_impact"].is_null());
 
         let mut stale = args;

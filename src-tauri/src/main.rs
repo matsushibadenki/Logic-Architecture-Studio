@@ -36,6 +36,7 @@ async fn command(
             | "design.get_ir"
             | "design.check_proposal"
             | "simulation.state"
+            | "simulation.evidence"
             | "rtl.preview_import"
             | "simulation.fanin"
             | "view.routes"
